@@ -1,0 +1,22 @@
+/data/
+/backups/
+/artifacts/
+.venv/
+__pycache__/
+.pytest_cache/
+node_modules/
+clients/web/dist/
+clients/android/.gradle/
+clients/android/.kotlin/
+clients/android/build/
+clients/android/app/build/
+*.db
+*.db-wal
+*.db-shm
+.env
+
+# Android signing secrets
+clients/android/keystore.properties
+*.jks
+*.keystore
+*.p12

@@ -1,0 +1,96 @@
+openapi: 3.1.0
+info:
+  title: kabu-sim internal collector
+  version: 1.0.0
+  description: |
+    Internal-only yfinance adapter. Never exposed publicly. All endpoints except
+    /internal/health require X-Internal-Token. Responses preserve provider
+    timestamps, provider version and price basis. Empty/partial data is returned
+    with explicit errors; tests use fixtures, production never substitutes them.
+servers:
+  - url: http://collector:8090
+paths:
+  /internal/health:
+    get:
+      security: []
+      responses: {"200": {description: provider version and capability flags}}
+  /internal/quotes:
+    get:
+      summary: Timestamped last/traded quotes for up to 60 symbols
+      security: [{internalToken: []}]
+      parameters:
+        - {name: symbols, in: query, required: true, schema: {type: string}, example: AAPL,7203.T,USDJPY=X}
+      responses:
+        "200":
+          description: quotes plus per-symbol errors; no fake fallback
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  quotes: {type: array, items: {type: object}}
+                  errors: {type: array, items: {type: object}}
+                  providerVersion: {type: string}
+  /internal/search:
+    get:
+      summary: Yahoo symbol search filtered to ordinary equities/ETFs
+      security: [{internalToken: []}]
+      parameters:
+        - {name: q, in: query, required: true, schema: {type: string}}
+        - {name: market, in: query, schema: {type: string, enum: [JP, US]}}
+      responses: {"200": {description: results or explicit error}}
+  /internal/bars:
+    get:
+      summary: Daily/intraday history with auto_adjust=false and price basis labels
+      security: [{internalToken: []}]
+      parameters:
+        - {name: symbol, in: query, required: true, schema: {type: string}}
+        - {name: range, in: query, schema: {type: string, default: 3mo}}
+        - {name: interval, in: query, schema: {type: string, default: 1d}}
+        - {name: adjusted, in: query, schema: {type: boolean, default: false}}
+      responses: {"200": {description: bars; SPLIT_ADJUSTED or TOTAL_RETURN_ADJUSTED}}
+  /internal/company:
+    get:
+      summary: Provider company profile and metrics, cached
+      security: [{internalToken: []}]
+      parameters: [{name: symbol, in: query, required: true, schema: {type: string}}]
+      responses: {"200": {description: fields or available=false}}
+  /internal/events:
+    get:
+      summary: Earnings/dividend schedules and history; no cash is implied
+      security: [{internalToken: []}]
+      parameters: [{name: symbol, in: query, required: true, schema: {type: string}}]
+      responses: {"200": {description: events with explicit payment-date uncertainty}}
+  /internal/rankings:
+    get:
+      summary: Broad provider screener universe (JPX or US), preset/custom filters
+      security: [{internalToken: []}]
+      parameters:
+        - {name: market, in: query, schema: {type: string, enum: [JP, US]}}
+        - {name: preset, in: query, schema: {type: string, enum: [gainers, losers, volume, active, custom]}}
+        - {name: minPrice, in: query, schema: {type: string}}
+        - {name: maxPrice, in: query, schema: {type: string}}
+        - {name: minChange, in: query, schema: {type: string}}
+        - {name: maxChange, in: query, schema: {type: string}}
+        - {name: minVolume, in: query, schema: {type: string}}
+        - {name: sector, in: query, schema: {type: string}}
+        - {name: sort, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, maximum: 250}}
+      responses: {"200": {description: ranking universe and as-of metadata}}
+  /internal/corporate-actions:
+    get:
+      summary: Provider splits and dividends; payDate only when the provider exposes it
+      security: [{internalToken: []}]
+      parameters: [{name: symbol, in: query, required: true, schema: {type: string}}]
+      responses: {"200": {description: actions with explicit errors; missing pay dates are not inferred}}
+  /internal/stream:
+    get:
+      summary: Optional AsyncWebSocket NDJSON stream; not advertised as proven real-time
+      security: [{internalToken: []}]
+      responses:
+        "200":
+          description: application/x-ndjson; may emit STREAM_UNSUPPORTED/STREAM_FAILED
+          content: {application/x-ndjson: {schema: {type: string}}}
+components:
+  securitySchemes:
+    internalToken: {type: apiKey, in: header, name: X-Internal-Token}

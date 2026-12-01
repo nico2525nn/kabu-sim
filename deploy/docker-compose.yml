@@ -1,0 +1,53 @@
+services:
+  collector:
+    image: kabu-sim/collector:${KABU_VERSION:-0.1.0}
+    build:
+      context: ../services/collector
+    restart: unless-stopped
+    environment:
+      COLLECTOR_TOKEN: ${KABU_COLLECTOR_TOKEN:?set KABU_COLLECTOR_TOKEN}
+      COLLECTOR_CONCURRENCY: ${COLLECTOR_CONCURRENCY:-4}
+      COLLECTOR_RATE_PER_SECOND: ${COLLECTOR_RATE_PER_SECOND:-8}
+    networks: [internal]
+    # No published ports: the collector is internal-only.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/internal/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  server:
+    image: kabu-sim/server:${KABU_VERSION:-0.1.0}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    restart: unless-stopped
+    depends_on:
+      collector:
+        condition: service_started
+    environment:
+      KABU_ADDR: :8080
+      KABU_DB: /data/kabu-sim.db
+      KABU_COLLECTOR_URL: http://collector:8090
+      KABU_COLLECTOR_TOKEN: ${KABU_COLLECTOR_TOKEN:?set KABU_COLLECTOR_TOKEN}
+      KABU_WEB_DIR: /app/clients/web/dist
+      KABU_COOKIE_SECURE: ${KABU_COOKIE_SECURE:-true}
+      KABU_ALLOWED_ORIGIN: ${KABU_ALLOWED_ORIGIN:-}
+    volumes:
+      - kabu-data:/data
+    ports:
+      - "127.0.0.1:${KABU_HOST_PORT:-8080}:8080"
+    networks: [internal, edge]
+    healthcheck:
+      test: ["CMD", "/app/kabu-sim", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  kabu-data:
+networks:
+  internal:
+  edge:

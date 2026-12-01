@@ -1,0 +1,36 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { accounts, newIdempotencyKey, orders } from './api'
+
+describe('api client', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('sends cookie, CSRF and idempotency headers for money commands', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ order: { id: 'o1' } }), { status: 201, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    await orders.easy({ accountId: 'a', instrumentId: 'JP:7203', side: 'BUY', amountJpy: '10000' }, 'idem-1')
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/v1/orders/easy')
+    expect(init.credentials).toBe('include')
+    expect(init.headers['X-Requested-With']).toBe('kabu-sim')
+    expect(init.headers['Idempotency-Key']).toBe('idem-1')
+    expect(init.headers['Content-Type']).toBe('application/json')
+    expect(JSON.parse(init.body)).toMatchObject({ accountId: 'a', amountJpy: '10000' })
+  })
+
+  it('parses machine-readable API errors', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'MODE_BLOCKED', message: 'blocked', retryable: false, requestId: 'r1' } }), { status: 409 })))
+    await expect(accounts.get('a')).rejects.toMatchObject({ status: 409, code: 'MODE_BLOCKED', message: 'blocked' })
+  })
+
+  it('creates non-empty idempotency keys', () => {
+    const a = newIdempotencyKey()
+    const b = newIdempotencyKey()
+    expect(a.length).toBeGreaterThan(8)
+    expect(a).not.toBe(b)
+  })
+
+  it('handles 204 without JSON', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })))
+    await expect(accounts.get('x')).resolves.toBeUndefined()
+  })
+})

@@ -1,0 +1,268 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+type Alert struct {
+	ID           string          `json:"id"`
+	UserID       string          `json:"-"`
+	InstrumentID string          `json:"instrumentId"`
+	Symbol       string          `json:"symbol"`
+	Condition    string          `json:"condition"`
+	Price        decimal.Decimal `json:"-"`
+	PriceS       string          `json:"price"`
+	Enabled      bool            `json:"enabled"`
+	TriggeredAt  *time.Time      `json:"triggeredAt,omitempty"`
+	LastPrice    string          `json:"lastPrice,omitempty"`
+	CreatedAt    time.Time       `json:"createdAt"`
+}
+
+type Notification struct {
+	ID        string         `json:"id"`
+	UserID    string         `json:"-"`
+	Kind      string         `json:"kind"`
+	Title     string         `json:"title"`
+	Body      string         `json:"body"`
+	Data      map[string]any `json:"data"`
+	ReadAt    *time.Time     `json:"readAt,omitempty"`
+	CreatedAt time.Time      `json:"createdAt"`
+}
+
+func (s *Store) CreateAlert(ctx context.Context, userID, instrumentID, symbol, condition, price string) (Alert, error) {
+	if condition != "ABOVE" && condition != "BELOW" {
+		return Alert{}, Err("VALIDATION", "condition must be ABOVE or BELOW", 400)
+	}
+	d := dec(price)
+	if !d.IsPositive() {
+		return Alert{}, Err("VALIDATION", "alert price must be positive", 400)
+	}
+	now := s.now()
+	a := Alert{ID: NewID("alr"), UserID: userID, InstrumentID: instrumentID, Symbol: symbol, Condition: condition, Price: d, PriceS: d.String(), Enabled: true, CreatedAt: now}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO alerts(id,user_id,instrument_id,symbol,condition,price,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,1,?,?)`,
+		a.ID, userID, instrumentID, symbol, condition, d.String(), fmtTime(now), fmtTime(now))
+	return a, err
+}
+
+func (s *Store) Alerts(ctx context.Context, userID string) ([]Alert, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,user_id,instrument_id,symbol,condition,price,enabled,triggered_at,COALESCE(last_price,''),created_at
+		FROM alerts WHERE user_id=? ORDER BY created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Alert{}
+	for rows.Next() {
+		var a Alert
+		var price, last, created string
+		var enabled int
+		var trig sql.NullString
+		if err := rows.Scan(&a.ID, &a.UserID, &a.InstrumentID, &a.Symbol, &a.Condition, &price, &enabled, &trig, &last, &created); err != nil {
+			return nil, err
+		}
+		a.Price, a.PriceS, a.Enabled, a.LastPrice, a.CreatedAt = dec(price), price, enabled == 1, last, parseTime(created)
+		if trig.Valid {
+			t := parseTime(trig.String)
+			a.TriggeredAt = &t
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteAlert(ctx context.Context, userID, id string) error {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM alerts WHERE id=? AND user_id=?`, id, userID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) ActiveAlertsForInstrument(ctx context.Context, instrumentID string) ([]Alert, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,user_id,instrument_id,symbol,condition,price,enabled,triggered_at,COALESCE(last_price,''),created_at
+		FROM alerts WHERE instrument_id=? AND enabled=1 AND triggered_at IS NULL ORDER BY created_at`, instrumentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Alert{}
+	for rows.Next() {
+		var a Alert
+		var price, last, created string
+		var enabled int
+		var trig sql.NullString
+		if err := rows.Scan(&a.ID, &a.UserID, &a.InstrumentID, &a.Symbol, &a.Condition, &price, &enabled, &trig, &last, &created); err != nil {
+			return nil, err
+		}
+		a.Price, a.PriceS, a.Enabled, a.LastPrice, a.CreatedAt = dec(price), price, enabled == 1, last, parseTime(created)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) TriggerAlert(ctx context.Context, id, price string) error {
+	now := s.now()
+	_, err := s.DB.ExecContext(ctx, `UPDATE alerts SET triggered_at=?,last_price=?,updated_at=? WHERE id=? AND triggered_at IS NULL`,
+		fmtTime(now), price, fmtTime(now), id)
+	return err
+}
+
+func (s *Store) CreateNotification(ctx context.Context, userID, kind, title, body string, data map[string]any) (Notification, error) {
+	return s.CreateNotificationDedup(ctx, userID, kind, title, body, data, "")
+}
+
+// CreateNotificationDedup inserts a notification at most once per user and
+// dedupe key. An empty dedupe key always inserts.
+func (s *Store) CreateNotificationDedup(ctx context.Context, userID, kind, title, body string, data map[string]any, dedupeKey string) (Notification, error) {
+	n := Notification{ID: NewID("ntf"), UserID: userID, Kind: kind, Title: title, Body: body, Data: data, CreatedAt: s.now()}
+	if n.Data == nil {
+		n.Data = map[string]any{}
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO notifications(id,user_id,kind,title,body,data_json,dedupe_key,created_at) VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(user_id, dedupe_key) WHERE dedupe_key<>'' DO NOTHING`,
+		n.ID, userID, kind, title, body, mustJSON(n.Data), dedupeKey, fmtTime(n.CreatedAt))
+	return n, err
+}
+
+func (s *Store) Notifications(ctx context.Context, userID string, limit int, unreadOnly bool) ([]Notification, error) {
+	return s.NotificationsPage(ctx, userID, time.Time{}, "", limit, unreadOnly)
+}
+
+// NotificationsPage is keyset-paginated newest-first. before/beforeID is the
+// last row of the previous page (createdAt, id); zero starts at the newest.
+func (s *Store) NotificationsPage(ctx context.Context, userID string, before time.Time, beforeID string, limit int, unreadOnly bool) ([]Notification, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	where := `user_id=?`
+	args := []any{userID}
+	if unreadOnly {
+		where += ` AND read_at IS NULL`
+	}
+	if !before.IsZero() {
+		where += ` AND (created_at < ? OR (created_at = ? AND id < ?))`
+		ts := fmtTime(before)
+		args = append(args, ts, ts, beforeID)
+	}
+	args = append(args, limit)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,user_id,kind,title,body,data_json,read_at,created_at FROM notifications WHERE `+where+` ORDER BY created_at DESC,id DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Notification{}
+	for rows.Next() {
+		var n Notification
+		var data, created string
+		var read sql.NullString
+		if err := rows.Scan(&n.ID, &n.UserID, &n.Kind, &n.Title, &n.Body, &data, &read, &created); err != nil {
+			return nil, err
+		}
+		n.Data = map[string]any{}
+		_ = unmarshalJSON(data, &n.Data)
+		n.CreatedAt = parseTime(created)
+		if read.Valid {
+			t := parseTime(read.String)
+			n.ReadAt = &t
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) MarkNotificationsRead(ctx context.Context, userID string, ids []string) error {
+	now := fmtTime(s.now())
+	if len(ids) == 0 {
+		_, err := s.DB.ExecContext(ctx, `UPDATE notifications SET read_at=? WHERE user_id=? AND read_at IS NULL`, now, userID)
+		return err
+	}
+	for _, id := range ids {
+		if _, err := s.DB.ExecContext(ctx, `UPDATE notifications SET read_at=? WHERE id=? AND user_id=?`, now, id, userID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) UserIDsHoldingInstrument(ctx context.Context, instrumentID string) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT a.user_id FROM holdings h JOIN accounts a ON a.id=h.account_id
+		WHERE h.instrument_id=? AND h.quantity<>'0'`, instrumentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ChartPrefs(ctx context.Context, accountID, instrumentID string) (map[string]any, error) {
+	var data string
+	err := s.DB.QueryRowContext(ctx, `SELECT prefs_json FROM chart_prefs WHERE account_id=? AND instrument_id=? ORDER BY updated_at DESC LIMIT 1`, accountID, instrumentID).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return map[string]any{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{}
+	_ = unmarshalJSON(data, &out)
+	return out, nil
+}
+
+func (s *Store) SaveChartPrefs(ctx context.Context, accountID, instrumentID string, prefs map[string]any) error {
+	now := s.now()
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO chart_prefs(account_id,instrument_id,prefs_json,updated_at) VALUES(?,?,?,?)`,
+		accountID, instrumentID, mustJSON(prefs), fmtTime(now))
+	return err
+}
+
+func (s *Store) AddJournalNote(ctx context.Context, userID, accountID, instrumentID, orderID, body string) (map[string]any, error) {
+	now := s.now()
+	id := NewID("jrn")
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO journal_notes(id,user_id,account_id,instrument_id,order_id,body,created_at) VALUES(?,?,?,?,?,?,?)`,
+		id, userID, accountID, instrumentID, orderID, body, fmtTime(now))
+	return map[string]any{"id": id, "accountId": accountID, "instrumentId": instrumentID, "orderId": orderID, "body": body, "createdAt": now}, err
+}
+
+func (s *Store) Journal(ctx context.Context, userID, accountID string, limit int) ([]map[string]any, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	where := `user_id=?`
+	args := []any{userID}
+	if accountID != "" {
+		where += ` AND account_id=?`
+		args = append(args, accountID)
+	}
+	args = append(args, limit)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,account_id,instrument_id,order_id,body,created_at FROM journal_notes WHERE `+where+` ORDER BY created_at DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, aid, iid, oid, body, at string
+		if err := rows.Scan(&id, &aid, &iid, &oid, &body, &at); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{"id": id, "accountId": aid, "instrumentId": iid, "orderId": oid, "body": body, "createdAt": at})
+	}
+	return out, rows.Err()
+}

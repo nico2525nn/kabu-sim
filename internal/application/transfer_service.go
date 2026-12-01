@@ -1,0 +1,178 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/shopspring/decimal"
+	"kabu-sim/internal/adapters/storage"
+	"kabu-sim/internal/domain/money"
+)
+
+type TransferPreview struct {
+	FromAccountID string           `json:"fromAccountId"`
+	ToAccountID   string           `json:"toAccountId"`
+	ValueJPY      string           `json:"valueJpy"`
+	Items         []map[string]any `json:"items"`
+	Warnings      []string         `json:"warnings"`
+	CanSubmit     bool             `json:"canSubmit"`
+}
+
+func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage.TransferInput) (TransferPreview, error) {
+	if in.FromAccountID == in.ToAccountID {
+		return TransferPreview{}, storage.Err("VALIDATION", "移行元と移行先が同じです", 400)
+	}
+	if _, err := s.Store.AccountOwned(ctx, userID, in.FromAccountID); err != nil {
+		return TransferPreview{}, storage.Err("ACCOUNT_NOT_FOUND", "移行元口座が見つかりません", 404)
+	}
+	if _, err := s.Store.AccountOwned(ctx, userID, in.ToAccountID); err != nil {
+		return TransferPreview{}, storage.Err("ACCOUNT_NOT_FOUND", "移行先口座が見つかりません", 404)
+	}
+	fx, ferr := s.fxRate(ctx)
+	total := decimal.Zero
+	items := []map[string]any{}
+	warnings := []string{}
+	for _, c := range in.Cash {
+		amt := dec(c.Amount)
+		if amt.IsPositive() && c.Currency.Valid() {
+			v := amt
+			if c.Currency == money.USD {
+				if ferr != nil {
+					return TransferPreview{}, ferr
+				}
+				v = amt.Mul(fx)
+			}
+			total = total.Add(v)
+			items = append(items, map[string]any{"kind": "CASH", "currency": c.Currency, "amount": amt.String(), "valueJpy": v.Round(0).StringFixed(0)})
+		}
+	}
+	holdings, _ := s.Store.Holdings(ctx, in.FromAccountID)
+	hmap := map[string]storage.Holding{}
+	for _, h := range holdings {
+		hmap[h.InstrumentID] = h
+	}
+	for _, sp := range in.Spot {
+		h, ok := hmap[sp.InstrumentID]
+		if !ok {
+			return TransferPreview{CanSubmit: false, Warnings: []string{"保有がありません"}}, nil
+		}
+		qty := dec(sp.Quantity)
+		if qty.GreaterThan(h.Quantity) {
+			return TransferPreview{CanSubmit: false, Warnings: []string{"株数が保有を超えています"}}, nil
+		}
+		q, err := s.Store.Quote(ctx, sp.InstrumentID)
+		if err != nil {
+			warnings = append(warnings, "株価がないため評価できません。移行は実行できません。")
+			continue
+		}
+		rate := fx
+		if h.Currency == money.USD && ferr != nil {
+			return TransferPreview{}, ferr
+		}
+		if h.Currency == money.JPY {
+			rate = decimal.NewFromInt(1)
+		}
+		v := qty.Mul(q.Price).Mul(rate).Round(0)
+		total = total.Add(v)
+		items = append(items, map[string]any{"kind": "SPOT", "instrumentId": sp.InstrumentID, "symbol": h.Symbol, "quantity": qty.String(),
+			"price": q.Price.String(), "priceTime": q.MarketTime.Format(time.RFC3339), "valueJpy": v.StringFixed(0)})
+	}
+	positions, _ := s.Store.MarginPositions(ctx, in.FromAccountID, false)
+	pmap := map[string]storage.MarginPosition{}
+	for _, p := range positions {
+		pmap[p.ID] = p
+	}
+	for _, mp := range in.Margin {
+		p, ok := pmap[mp.PositionID]
+		if !ok {
+			return TransferPreview{CanSubmit: false, Warnings: []string{"信用建玉が見つかりません"}}, nil
+		}
+		qty := dec(mp.Quantity)
+		if qty.GreaterThan(p.Quantity) {
+			return TransferPreview{CanSubmit: false, Warnings: []string{"建玉数量を超えています"}}, nil
+		}
+		q, err := s.Store.Quote(ctx, p.InstrumentID)
+		if err != nil {
+			warnings = append(warnings, "株価がないため信用建玉を評価できません。")
+			continue
+		}
+		rate := fx
+		if p.Currency == money.USD && ferr != nil {
+			return TransferPreview{}, ferr
+		}
+		if p.Currency == money.JPY {
+			rate = decimal.NewFromInt(1)
+		}
+		pnl := q.Price.Sub(p.EntryPrice).Mul(qty)
+		if p.Side == "SHORT" {
+			pnl = p.EntryPrice.Sub(q.Price).Mul(qty)
+		}
+		if extraI, extraB, perr := s.Store.ProjectMarginAccrual(ctx, p.ID, s.now()); perr == nil {
+			p.AccruedInterestJPY = p.AccruedInterestJPY.Add(extraI)
+			p.AccruedBorrowJPY = p.AccruedBorrowJPY.Add(extraB)
+		}
+		dep := p.DepositJPY.Mul(qty).Div(p.Quantity)
+		acc := p.AccruedInterestJPY.Add(p.AccruedBorrowJPY).Mul(qty).Div(p.Quantity)
+		eq := dep.Add(pnl.Mul(rate)).Sub(acc).Round(0)
+		total = total.Add(eq)
+		items = append(items, map[string]any{"kind": "MARGIN", "positionId": p.ID, "instrumentId": p.InstrumentID, "symbol": p.Symbol,
+			"side": p.Side, "quantity": qty.String(), "entryPrice": p.EntryPrice.String(), "valueJpy": eq.StringFixed(0),
+			"accruedFeesJpy": acc.StringFixed(0), "openedAt": p.OriginalOpenedAt.Format(time.RFC3339)})
+	}
+	preview := TransferPreview{FromAccountID: in.FromAccountID, ToAccountID: in.ToAccountID, ValueJPY: total.Round(0).StringFixed(0),
+		Items: items, Warnings: warnings, CanSubmit: len(items) > 0 && len(warnings) == 0}
+	return preview, nil
+}
+
+func (s *Service) TransferWithKey(ctx context.Context, userID string, in storage.TransferInput, meta IdemMeta) (storage.TransferResult, error) {
+	in.UserID = userID
+	res, err := s.Store.TransferWithKey(ctx, in, storage.IdemCommand{Key: meta.Key, Hash: meta.Hash, Method: meta.Method, Path: meta.Path})
+	if err != nil {
+		return storage.TransferResult{}, err
+	}
+	s.PublishUser(userID, "account.updated", map[string]any{"accountId": in.FromAccountID, "transferId": res.ID})
+	s.PublishUser(userID, "account.updated", map[string]any{"accountId": in.ToAccountID, "transferId": res.ID})
+	s.Store.CreateNotification(ctx, userID, "TRANSFER", "口座間移行", "資産を移行しました", map[string]any{"transferId": res.ID,
+		"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "valueJpy": res.ValueJPY})
+	return res, nil
+}
+
+func (s *Service) Transfer(ctx context.Context, userID string, in storage.TransferInput) (storage.TransferResult, error) {
+	in.UserID = userID
+	if len(in.Cash) == 0 && len(in.Spot) == 0 && len(in.Margin) == 0 {
+		return storage.TransferResult{}, storage.Err("VALIDATION", "移行する資産がありません", 400)
+	}
+	res, err := s.Store.Transfer(ctx, in)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return storage.TransferResult{}, storage.Err("FORBIDDEN", "口座を操作できません", 403)
+		}
+		return storage.TransferResult{}, err
+	}
+	s.PublishUser(userID, "account.updated", map[string]any{"accountId": in.FromAccountID, "transferId": res.ID})
+	s.PublishUser(userID, "account.updated", map[string]any{"accountId": in.ToAccountID, "transferId": res.ID})
+	s.Store.CreateNotification(ctx, userID, "TRANSFER", "口座間移行", "資産を移行しました", map[string]any{"transferId": res.ID,
+		"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "valueJpy": res.ValueJPY})
+	return res, nil
+}
+
+func (s *Service) Transfers(ctx context.Context, userID string, limit int) ([]map[string]any, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id,from_account_id,to_account_id,status,note,created_at FROM transfers WHERE user_id=? ORDER BY created_at DESC LIMIT ?`, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, from, to, status, note, at string
+		if err := rows.Scan(&id, &from, &to, &status, &note, &at); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{"id": id, "fromAccountId": from, "toAccountId": to, "status": status, "note": note, "createdAt": at})
+	}
+	return out, rows.Err()
+}

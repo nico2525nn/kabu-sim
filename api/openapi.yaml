@@ -1,0 +1,458 @@
+openapi: 3.1.0
+info:
+  title: kabu-sim API
+  version: 0.1.0
+  description: |
+    Server-authoritative paper trading API. Amounts are decimal strings; timestamps
+    are UTC RFC3339; market-local business dates are separate fields. Web uses an
+    HttpOnly cookie plus X-Requested-With: kabu-sim; native clients use Bearer
+    tokens. Mutating money endpoints require Idempotency-Key.
+servers:
+  - url: /api/v1
+security:
+  - cookieAuth: []
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      security: []
+      summary: Process health
+      responses: {"200": {description: ok}}
+  /capabilities:
+    get:
+      security: []
+      summary: Rule set, markets, order types, provider capabilities
+      responses: {"200": {description: capabilities}}
+  /auth/register:
+    post:
+      security: []
+      summary: Email/password registration; no verification email is sent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string, format: email}
+                password: {type: string, minLength: 10, maxLength: 72}
+                accountName: {type: string}
+                mode: {type: string, enum: [EASY, FULL]}
+                initialFunds: {type: string, default: "2000000"}
+                initialCurrency: {type: string, enum: [JPY, USD]}
+      responses: {"201": {description: user, session, token, account}}
+  /auth/login:
+    post:
+      security: []
+      summary: Password login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string}
+                password: {type: string}
+      responses: {"200": {description: session; token for native clients}, "401": {description: invalid credentials}}
+  /auth/logout:
+    post:
+      summary: Revoke the current session
+      responses: {"204": {description: revoked}}
+  /auth/me:
+    get:
+      summary: Current user and display settings
+      responses: {"200": {description: user}}
+  /auth/sessions:
+    get:
+      summary: List sessions without token hashes
+      responses: {"200": {description: sessions}}
+  /auth/sessions/{id}:
+    delete:
+      summary: Revoke a session owned by the user
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      responses: {"204": {description: revoked}}
+  /auth/password:
+    post:
+      summary: Change password from a valid logged-in session; revokes other sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: {type: string}
+                newPassword: {type: string, minLength: 10, maxLength: 72}
+      responses: {"200": {description: changed}}
+  /accounts:
+    get:
+      summary: Home overview for all accounts
+      responses: {"200": {description: total assets, funding-excluded P&L, accounts}}
+    post:
+      summary: Create another account with arbitrary initial funds
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                mode: {type: string, enum: [EASY, FULL], default: EASY}
+                initialFunds: {type: string, default: "2000000"}
+                currency: {type: string, enum: [JPY, USD], default: JPY}
+      responses: {"201": {description: account}}
+  /accounts/{id}:
+    get:
+      summary: Account valuation, holdings, margin, performance, ledger
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      responses: {"200": {description: account detail}, "404": {description: not owned or absent}}
+    patch:
+      summary: Rename and/or change mode; existing orders retain their rules
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                mode: {type: string, enum: [EASY, FULL]}
+      responses: {"200": {description: updated detail}}
+  /accounts/{id}/deposits:
+    post:
+      summary: Add virtual funds; excluded from investment performance
+      parameters: [{$ref: '#/components/parameters/PathID'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                currency: {type: string, enum: [JPY, USD], default: JPY}
+                amount: {type: string}
+      responses: {"200": {description: account summary}}
+  /accounts/{id}/ledger:
+    get:
+      summary: Recent append-only cash and position facts
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      responses: {"200": {description: entries}}
+  /accounts/{id}/instruments/{iid}/chart-prefs:
+    get:
+      summary: Chart indicators/drawings for account + instrument
+      parameters: [{$ref: '#/components/parameters/PathID'}, {$ref: '#/components/parameters/InstrumentID'}]
+      responses: {"200": {description: preferences}}
+    put:
+      summary: Save chart indicators/drawings for account + instrument
+      parameters: [{$ref: '#/components/parameters/PathID'}, {$ref: '#/components/parameters/InstrumentID'}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, additionalProperties: true}}}
+      responses: {"200": {description: saved}}
+  /accounts/{id}/holdings/{iid}/sell-remainder/estimate:
+    get:
+      summary: Estimate the fractional remainder for final confirmation
+      parameters: [{$ref: '#/components/parameters/PathID'}, {$ref: '#/components/parameters/InstrumentID'}]
+      responses:
+        "200":
+          description: Snapshot to confirm; price and account version are revalidated at execution
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accountId, instrumentId, currency, quantity, price, expectedVersion, canSubmit]
+                properties:
+                  accountId: {type: string}
+                  instrumentId: {type: string}
+                  symbol: {type: string}
+                  currency: {type: string, enum: [JPY, USD]}
+                  quantity: {type: string, description: Exact fractional quantity as a decimal string}
+                  price: {type: string, description: Native currency price as a decimal string}
+                  priceTime: {type: string, format: date-time}
+                  priceSource: {type: string}
+                  amountJpy: {type: string, description: Gross sale value in JPY}
+                  feesNative: {type: string}
+                  feesJpy: {type: string}
+                  proceedsJpy: {type: string, description: Net receipt after fees and FX spread}
+                  expectedVersion: {type: integer, minimum: 1}
+                  canSubmit: {type: boolean}
+                  reasons: {type: array, items: {type: string}}
+        "401": {description: Authentication required}
+        "404": {description: Account or holding not found for this user}
+        "409": {description: No fractional remainder or quote unavailable}
+  /accounts/{id}/holdings/{iid}/sell-remainder:
+    post:
+      summary: Explicit fractional remainder sale, valid after a mode change
+      parameters: [{$ref: '#/components/parameters/PathID'}, {$ref: '#/components/parameters/InstrumentID'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [quantity, price, expectedVersion]
+              properties:
+                quantity: {type: string, description: Exact quantity from the confirmed estimate}
+                price: {type: string, description: Native price from the confirmed estimate}
+                expectedVersion: {type: integer, minimum: 1}
+                memo: {type: string}
+      responses:
+        "200": {description: Order and fill; the committed response is durably replayed for the same key and command}
+        "400": {description: Missing or invalid confirmed snapshot or malformed JSON}
+        "401": {description: Authentication required}
+        "404": {description: Account or holding not found for this user}
+        "409": {description: Account version, quantity or price changed; or the idempotency key has a different command}
+        "413": {description: Request body exceeds 2 MiB}
+  /instruments/search:
+    get:
+      summary: Search JP/US ordinary stocks and ETFs
+      parameters:
+        - {name: q, in: query, required: true, schema: {type: string}}
+        - {name: market, in: query, schema: {type: string, enum: [JP, US]}}
+      responses: {"200": {description: results with cached quotes}}
+  /instruments/{id}:
+    get:
+      summary: Instrument detail and latest quote (provider-bound on first view)
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      responses: {"200": {description: instrument and quote or explicit UNAVAILABLE}}
+  /instruments/{id}/quote:
+    get:
+      summary: Last validated quote with market/provider/receipt timestamps
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      responses: {"200": {description: quote}, "503": {description: no valid price}}
+  /instruments/{id}/refresh:
+    post:
+      summary: Fetch a fresh provider quote
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      responses: {"200": {description: quote}, "503": {description: provider failure}}
+  /instruments/{id}/bars:
+    get:
+      summary: Versioned chart bars; response includes priceBasis and staleness
+      parameters:
+        - {$ref: '#/components/parameters/PathID'}
+        - {name: range, in: query, schema: {type: string, default: 3mo}}
+        - {name: interval, in: query, schema: {type: string, default: 1d}}
+        - {name: adjusted, in: query, schema: {type: boolean, default: false}}
+      responses: {"200": {description: bars}}
+  /instruments/{id}/company:
+    get:
+      summary: Provider-fetched/cached company profile and metrics
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      responses: {"200": {description: company data or explicit unavailable}}
+  /instruments/{id}/events:
+    get:
+      summary: Earnings and dividend schedules; schedules never create cash
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      responses: {"200": {description: events}}
+  /markets/rankings:
+    get:
+      summary: Preset or custom broad-universe rankings
+      parameters:
+        - {name: market, in: query, schema: {type: string, enum: [JP, US]}}
+        - {name: preset, in: query, schema: {type: string, enum: [gainers, losers, volume, active, custom]}}
+        - {name: minPrice, in: query, schema: {type: string}}
+        - {name: maxPrice, in: query, schema: {type: string}}
+        - {name: minChange, in: query, schema: {type: string}}
+        - {name: maxChange, in: query, schema: {type: string}}
+        - {name: minVolume, in: query, schema: {type: string}}
+        - {name: sector, in: query, schema: {type: string}}
+        - {name: sort, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, default: 50, maximum: 250}}
+      responses: {"200": {description: ranking and universe/asOf metadata}}
+  /market/latency:
+    get:
+      summary: Recent provider and internal quote latency samples
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, default: 100, maximum: 500}}
+      responses: {"200": {description: providerLagMs and internalLagMs are separate; no synthetic samples}}
+  /watchlist:
+    get:
+      summary: Watchlist with cached quotes
+      responses: {"200": {description: items}}
+    post:
+      summary: Add to watchlist
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [instrumentId], properties: {instrumentId: {type: string}}}}}}
+      responses: {"201": {description: added}}
+  /watchlist/{id}:
+    delete:
+      summary: Remove from watchlist
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      responses: {"204": {description: removed}}
+  /orders/estimate:
+    post:
+      summary: Deterministic order preview at a frozen quote; no state change
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OrderInput'}}}}
+      responses: {"200": {description: "Estimate with quantity, fees, FX, margin deposit and reasons. For MARGIN CLOSE, totalJpy is net JPY cash settlement including released collateral, profit/loss and as-of financing costs; grossNative remains trade notional."}}
+  /orders/easy:
+    post:
+      summary: Immediate amount-based easy order (¥1,000 minimum, last price outside hours)
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OrderInput'}}}}
+      responses: {"201": {description: order and fill}, "409": {description: blocked or not submittable}}
+  /orders:
+    post:
+      summary: Full spot/margin, market/limit/stop/OCO/bracket order; outside hours reserved
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OrderInput'}}}}
+      responses: {"201": {description: orders and fills}}
+    get:
+      summary: Order history for one account
+      parameters:
+        - {name: accountId, in: query, required: true, schema: {type: string}}
+        - {name: status, in: query, schema: {type: string, example: PENDING,ACTIVE}}
+      responses: {"200": {description: orders}}
+  /orders/{id}:
+    get:
+      summary: Order and fills
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      responses: {"200": {description: order}}
+  /orders/{id}/cancel:
+    post:
+      summary: Cancel an open order, its children and OCO siblings; releases reservations
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      responses: {"200": {description: cancelled}}
+  /transfers/preview:
+    post:
+      summary: Value cash/spot/margin transfer without changing state
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TransferInput'}}}}
+      responses: {"200": {description: value and warnings}}
+  /transfers:
+    post:
+      summary: Atomic account transfer including related orders and reservations
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TransferInput'}}}}
+      responses: {"201": {description: transfer result}}
+    get:
+      summary: Transfer history
+      responses: {"200": {description: transfers}}
+  /conversions/quote:
+    post:
+      summary: Manual JPY/USD conversion quote with documented 25-sen spread
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ConversionInput'}}}}
+      responses: {"200": {description: conversion quote}}
+  /conversions:
+    post:
+      summary: Execute a manual conversion
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ConversionInput'}}}}
+      responses: {"201": {description: conversion}}
+  /alerts:
+    get:
+      summary: User-created price alerts
+      responses: {"200": {description: alerts}}
+    post:
+      summary: Create a price alert
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [instrumentId, condition, price], properties: {instrumentId: {type: string}, condition: {type: string, enum: [ABOVE, BELOW]}, price: {type: string}}}}}}
+      responses: {"201": {description: alert}}
+  /alerts/{id}:
+    delete:
+      summary: Delete a price alert
+      parameters: [{$ref: '#/components/parameters/PathID'}]
+      responses: {"204": {description: deleted}}
+  /notifications:
+    get:
+      summary: Persisted execution, expiry, alert, margin, schedule, daily-summary notices
+      parameters: [{name: unread, in: query, schema: {type: boolean}}]
+      responses: {"200": {description: notifications}}
+  /notifications/read:
+    post:
+      summary: Mark notifications read
+      requestBody: {content: {application/json: {schema: {type: object, properties: {ids: {type: array, items: {type: string}}}}}}}
+      responses: {"200": {description: ok}}
+  /settings:
+    get:
+      summary: Display density, notification preferences, daily summary, timezone
+      responses: {"200": {description: settings}}
+    patch:
+      summary: Update display density independently of trading mode
+      requestBody: {content: {application/json: {schema: {type: object, properties: {density: {type: string, enum: [BEGINNER, DETAIL]}, notifications: {type: object}, dailySummary: {type: boolean}, timezone: {type: string}}}}}}
+      responses: {"200": {description: settings}}
+  /journal:
+    get:
+      summary: Order/instrument notes
+      responses: {"200": {description: notes}}
+    post:
+      summary: Add an optional journal note
+      requestBody: {content: {application/json: {schema: {type: object, required: [accountId, body], properties: {accountId: {type: string}, instrumentId: {type: string}, orderId: {type: string}, body: {type: string}}}}}}
+      responses: {"201": {description: note}}
+  /events:
+    get:
+      summary: SSE stream of quotes, orders, account changes and notifications
+      responses:
+        "200":
+          description: text/event-stream; notifications remain GET-authoritative
+          content: {text/event-stream: {schema: {type: string}}}
+components:
+  securitySchemes:
+    cookieAuth: {type: apiKey, in: cookie, name: kabu_session}
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: opaque}
+  parameters:
+    PathID: {name: id, in: path, required: true, schema: {type: string}}
+    InstrumentID: {name: iid, in: path, required: true, schema: {type: string}}
+    IdempotencyKey: {name: Idempotency-Key, in: header, required: true, schema: {type: string, maxLength: 200}}
+  schemas:
+    OrderInput:
+      type: object
+      required: [accountId, instrumentId, side]
+      properties:
+        accountId: {type: string}
+        instrumentId: {type: string}
+        side: {type: string, enum: [BUY, SELL]}
+        product: {type: string, enum: [CASH, MARGIN], default: CASH}
+        effect: {type: string, enum: [OPEN, CLOSE], default: OPEN}
+        type: {type: string, enum: [MARKET, LIMIT, STOP, OCO, easy]}
+        tif: {type: string, enum: [DAY, GTC, GTD], default: DAY}
+        quantity: {type: string, description: decimal string; JP full = 100-share lots, US full = whole shares, easy = 6dp}
+        amountJpy: {type: string, description: easy amount in yen, minimum 1000}
+        sellAll: {type: boolean}
+        limitPrice: {type: string}
+        stopPrice: {type: string}
+        takeProfitPrice: {type: string}
+        stopLossPrice: {type: string}
+        marginPositionId: {type: string}
+        settlementCurrency: {type: string, enum: [JPY, USD]}
+        memo: {type: string, maxLength: 140}
+        validUntil: {type: string, format: date-time}
+        expectedVersion: {type: integer}
+    TransferInput:
+      type: object
+      required: [fromAccountId, toAccountId]
+      properties:
+        fromAccountId: {type: string}
+        toAccountId: {type: string}
+        cash:
+          type: array
+          items: {type: object, required: [currency, amount], properties: {currency: {type: string, enum: [JPY, USD]}, amount: {type: string}}}
+        spot:
+          type: array
+          items: {type: object, required: [instrumentId, quantity], properties: {instrumentId: {type: string}, quantity: {type: string}}}
+        margin:
+          type: array
+          items: {type: object, required: [positionId, quantity], properties: {positionId: {type: string}, quantity: {type: string}}}
+        note: {type: string}
+    ConversionInput:
+      type: object
+      required: [fromCurrency, toCurrency, amount]
+      properties:
+        accountId: {type: string, description: required for execute}
+        fromCurrency: {type: string, enum: [JPY, USD]}
+        toCurrency: {type: string, enum: [JPY, USD]}
+        amount: {type: string}
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: {type: string}
+            message: {type: string}
+            retryable: {type: boolean}
+            requestId: {type: string}
+            details: {type: object, nullable: true}
