@@ -206,7 +206,7 @@ class ApiClient(
                         code = err.get("code")?.asString ?: code
                         message = err.get("message")?.asString ?: message
                     } catch (_: Exception) { }
-                    throw ApiException(response.code, code, message)
+                    throw ApiException(response.code, code, userMessage(response.code, message))
                 }
                 if (raw.isBlank()) parse("{}") else parse(raw)
                 }
@@ -246,3 +246,20 @@ data class OrderInput(
     val expectedPrice: String? = null,
     val expectedFxRate: String? = null,
 )
+
+/**
+ * Some server errors (routing, CSRF, low-level validation) carry English text.
+ * Never show those raw; fall back to a Japanese message chosen by status.
+ */
+internal fun userMessage(status: Int, message: String): String {
+    if (message.any { it in '\u3040'..'\u30ff' || it in '\u4e00'..'\u9fff' }) return message
+    return when {
+        status == 401 -> "ログインし直してください"
+        status == 403 -> "この操作は許可されていません"
+        status == 404 -> "見つかりません。サーバーが古い場合は更新してください"
+        status == 409 -> "状態が変わりました。更新してからやり直してください"
+        status in 400..499 -> "入力内容を確認してください"
+        status >= 500 -> "サーバーで問題が発生しました。しばらくしてからやり直してください"
+        else -> "通信できません"
+    }
+}
