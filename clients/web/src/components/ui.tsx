@@ -4,10 +4,64 @@ import {
   Button as FButton, Dialog as FDialog, DialogBody, DialogContent, DialogSurface,
   DialogTitle, Field as FField, Input as FInput, Select as FSelect, Tab, TabList, ToggleButton,
 } from '@fluentui/react-components'
-import { DismissRegular } from '@fluentui/react-icons'
+import { ChevronLeftRegular, DismissRegular } from '@fluentui/react-icons'
+import { Link } from 'react-router-dom'
 
 export function Card({ children, className = '', onClick }: { children: ReactNode; className?: string; onClick?: () => void }) {
   return <section className={`card ${className}`} onClick={onClick}>{children}</section>
+}
+
+/** Page title row: optional back link, title, badges, and a command bar. */
+export function PageHeader({ title, back, badges, meta, actions }: {
+  title: ReactNode
+  back?: { to: string; label: string; state?: unknown }
+  badges?: ReactNode
+  meta?: ReactNode
+  actions?: ReactNode
+}) {
+  return (
+    <header className="page-header">
+      <div className="page-title">
+        {back ? <Link className="page-back" to={back.to} state={back.state}><ChevronLeftRegular aria-hidden="true" />{back.label}</Link> : null}
+        <div className="page-title-row"><h1>{title}</h1>{badges}</div>
+        {meta ? <div className="page-meta">{meta}</div> : null}
+      </div>
+      {actions ? <div className="page-actions">{actions}</div> : null}
+    </header>
+  )
+}
+
+/** Card with a header (title, optional count/meta, trailing actions). */
+export function Section({ title, meta, actions, children, className = '', flush = false, label }: {
+  title: ReactNode
+  meta?: ReactNode
+  actions?: ReactNode
+  children?: ReactNode
+  className?: string
+  flush?: boolean
+  label?: string
+}) {
+  return (
+    <section className={`card section ${flush ? 'flush' : ''} ${className}`} aria-label={label}>
+      <div className="section-head">
+        <h2>{title}</h2>
+        {meta !== undefined && meta !== null ? <span className="section-meta">{meta}</span> : null}
+        {actions ? <div className="section-actions">{actions}</div> : null}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+/** One headline number in a KPI strip. */
+export function Kpi({ label, value, sub, tone, large }: { label: string; value: ReactNode; sub?: ReactNode; tone?: string; large?: boolean }) {
+  return (
+    <div className={`kpi${large ? ' kpi-large' : ''}`}>
+      <span className="kpi-label">{label}</span>
+      <span className={`kpi-value ${tone ?? ''}`}>{value}</span>
+      {sub ? <span className="kpi-sub">{sub}</span> : null}
+    </div>
+  )
 }
 
 export function Button({
@@ -61,7 +115,7 @@ export function Chips<T extends string>({ value, onChange, options }: {
   return (
     <div className="chips">
       {options.map((o) => (
-        <ToggleButton key={o.value} size="small" checked={value === o.value} style={{ minHeight: 44 }} onClick={() => onChange(o.value)}>
+        <ToggleButton key={o.value} size="medium" appearance={value === o.value ? 'primary' : 'subtle'} checked={value === o.value} onClick={() => onChange(o.value)}>
           {o.label}
         </ToggleButton>
       ))}
@@ -86,18 +140,19 @@ export function Stat({ label, value, sub, tone }: { label: string; value: ReactN
   )
 }
 
-export function Dialog({ open, onClose, title, children, wide = false }: {
+export function Dialog({ open, onClose, title, children, wide = false, busy = false }: {
   open: boolean
   onClose: () => void
   title: string
   children: ReactNode
   wide?: boolean
+  busy?: boolean
 }) {
   return (
-    <FDialog open={open} onOpenChange={(_, d) => { if (!d.open) onClose() }}>
-      <DialogSurface style={wide ? { maxWidth: 760 } : undefined}>
+    <FDialog open={open} onOpenChange={(_, d) => { if (!d.open && !busy) onClose() }}>
+      <DialogSurface className={wide ? 'dialog-wide' : 'dialog-normal'}>
         <DialogBody>
-          <DialogTitle action={<FButton appearance="subtle" icon={<DismissRegular />} aria-label="閉じる" style={{ minWidth: 44, minHeight: 44 }} onClick={onClose} />}>{title}</DialogTitle>
+          <DialogTitle action={<FButton appearance="subtle" icon={<DismissRegular />} aria-label="閉じる" onClick={onClose} disabled={busy} />}>{title}</DialogTitle>
           <DialogContent>{children}</DialogContent>
         </DialogBody>
       </DialogSurface>
@@ -105,7 +160,7 @@ export function Dialog({ open, onClose, title, children, wide = false }: {
   )
 }
 
-export function useResource<T>(loader: () => Promise<T>, deps: unknown[]): {
+export function useResource<T>(loader: () => Promise<T>, deps: unknown[], refreshKey?: unknown): {
   data: T | null; loading: boolean; error: string | null; reload: () => void
 } {
   // The deps key is also the request identity: data from an old account or
@@ -120,7 +175,7 @@ export function useResource<T>(loader: () => Promise<T>, deps: unknown[]): {
   loaderRef.current = loader
   useEffect(() => {
     let alive = true
-    setState({ key, data: null, loading: true, error: null })
+    setState((previous) => ({ key, data: previous.key === key ? previous.data : null, loading: true, error: null }))
     loaderRef.current().then((value) => {
       if (alive) setState({ key, data: value, loading: false, error: null })
     }).catch((err: unknown) => {
@@ -128,7 +183,7 @@ export function useResource<T>(loader: () => Promise<T>, deps: unknown[]): {
     })
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, tick])
+  }, [key, tick, refreshKey])
   const current = state.key === key ? state : { data: null, loading: true, error: null }
   return { data: current.data, loading: current.loading, error: current.error, reload: () => setTick((n) => n + 1) }
 }

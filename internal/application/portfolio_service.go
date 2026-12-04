@@ -143,7 +143,7 @@ func (s *Service) buildAccountSummary(ctx context.Context, acc storage.Account, 
 	if err != nil {
 		return AccountSummary{}, nil, nil, err
 	}
-	fallback := in.fxMissing
+	fallback := false
 	asOf := in.fxAsOf
 	if asOf.IsZero() {
 		asOf = s.now()
@@ -154,9 +154,7 @@ func (s *Service) buildAccountSummary(ctx context.Context, acc storage.Account, 
 		rate := decimal.NewFromInt(1)
 		if c.Currency == money.USD {
 			rate = in.fx
-			if in.fxMissing {
-				fallback = true
-			}
+			fallback = fallback || (in.fxMissing && !c.Amount.IsZero())
 		}
 		val := c.Amount.Mul(rate).Round(0)
 		cashJPY = cashJPY.Add(val)
@@ -172,6 +170,7 @@ func (s *Service) buildAccountSummary(ctx context.Context, acc storage.Account, 
 		priceTime := ""
 		if ok && q.Price.IsPositive() {
 			price, src, priceTime = q.Price, "QUOTE", q.MarketTime.Format(time.RFC3339)
+			fallback = fallback || q.Stale
 			if asOf.IsZero() || q.MarketTime.After(asOf) {
 				asOf = q.MarketTime
 			}
@@ -181,6 +180,7 @@ func (s *Service) buildAccountSummary(ctx context.Context, acc storage.Account, 
 		rate := decimal.NewFromInt(1)
 		if h.Currency == money.USD {
 			rate = in.fx
+			fallback = fallback || in.fxMissing
 		}
 		mvNative := h.Quantity.Mul(price)
 		mvJPY := mvNative.Mul(rate).Round(0)
@@ -216,6 +216,7 @@ func (s *Service) buildAccountSummary(ctx context.Context, acc storage.Account, 
 		priceTime := ""
 		if ok && q.Price.IsPositive() {
 			price, src, priceTime = q.Price, "QUOTE", q.MarketTime.Format(time.RFC3339)
+			fallback = fallback || q.Stale
 			if q.MarketTime.After(asOf) {
 				asOf = q.MarketTime
 			}
@@ -225,6 +226,7 @@ func (s *Service) buildAccountSummary(ctx context.Context, acc storage.Account, 
 		rate := decimal.NewFromInt(1)
 		if p.Currency == money.USD {
 			rate = in.fx
+			fallback = fallback || in.fxMissing
 		}
 		var pnlNative decimal.Decimal
 		if p.Side == "SHORT" {
@@ -347,6 +349,7 @@ func (s *Service) Accounts(ctx context.Context, userID string) (AccountsOverview
 		return AccountsOverview{}, err
 	}
 	out := AccountsOverview{Accounts: []AccountSummary{}}
+	fallback := false
 	total, funding := decimal.Zero, decimal.Zero
 	for _, a := range accs {
 		sum, _, _, err := s.buildAccountSummary(ctx, a, in, false)
@@ -356,11 +359,12 @@ func (s *Service) Accounts(ctx context.Context, userID string) (AccountsOverview
 		out.Accounts = append(out.Accounts, sum)
 		total = total.Add(dec(sum.TotalAssetsJPY))
 		funding = funding.Add(dec(sum.FundingJPY))
+		fallback = fallback || sum.Valuation.FallbackUsed
 	}
 	out.TotalAssetsJPY = fmtJPY(total)
 	out.TotalFundingJPY = fmtJPY(funding)
 	out.TotalInvestmentPNLJPY = fmtJPY(total.Sub(funding))
-	out.Valuation = ValuationInfo{AsOf: s.now(), FXRate: in.fx.StringFixed(4), QuoteSource: "provider-cache", FallbackUsed: false}
+	out.Valuation = ValuationInfo{AsOf: s.now(), FXRate: in.fx.StringFixed(4), QuoteSource: "provider-cache", FallbackUsed: fallback}
 	return out, nil
 }
 

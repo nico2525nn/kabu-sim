@@ -36,11 +36,11 @@ it('easy US must expose settlement selector', async () => {
 
 it('full short entry must submit SELL OPEN', async () => {
   render(<OrderTicket open initialSide="SELL" onClose={() => undefined} account={{...account, mode:'FULL'}} detail={detail} instrument={instrument} quote={quote} onDone={() => undefined}/>)
-  fireEvent.change(screen.getByRole('combobox', {name:'商品'}), {target:{value:'MARGIN'}})
+  fireEvent.change(screen.getByRole('combobox', {name:'売買'}), {target:{value:'margin-short'}})
   fireEvent.change(screen.getByRole('textbox', {name:/数量/}), {target:{value:'100'}})
   await waitFor(() => expect(api.orders.estimate).toHaveBeenCalled())
   const calls = vi.mocked(api.orders.estimate).mock.calls
-  expect(calls[calls.length-1][0].effect).toBe('OPEN')
+  expect(calls[calls.length-1][0]).toMatchObject({ side: 'SELL', effect: 'OPEN', product: 'MARGIN' })
 })
 
 it('short repayment must stay BUY CLOSE', async () => {
@@ -60,7 +60,7 @@ it('must not confirm an edited amount using previous estimate', async () => {
   await waitFor(() => expect(screen.getByRole('button',{name:'確認へ'})).toBeEnabled())
   fireEvent.click(screen.getByRole('button',{name:'確認へ'}))
   expect(screen.getByText('注文確認')).toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button',{name:'確定'}))
+  fireEvent.click(screen.getByRole('button',{name:/注文を確定$/}))
   await waitFor(() => expect(submit).toHaveBeenCalled())
   expect(submit.mock.calls[0][0].amountJpy).toBe('900000')
 })

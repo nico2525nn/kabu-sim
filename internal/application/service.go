@@ -36,7 +36,9 @@ type Service struct {
 	BcryptCost      int
 	EasyMaxQuoteAge time.Duration
 	FullQuoteMaxAge time.Duration
-	ruleCache       sync.Map
+	// JPListings fetches the exchange listing file; nil disables the sync.
+	JPListings func(ctx context.Context) ([]storage.JPListing, error)
+	ruleCache  sync.Map
 }
 
 // ruleFor resolves the immutable profile recorded on an order/position. A new
@@ -84,6 +86,13 @@ func New(st *storage.Store, collector *marketprovider.Client) *Service {
 		EasyMaxQuoteAge: 7 * 24 * time.Hour, FullQuoteMaxAge: 15 * time.Minute,
 	}
 	st.DepositFinalize = s.finalizeDepositTx
+	st.NotificationChanged = func(userID, kind string) {
+		if kind == "" {
+			s.PublishUser(userID, "notification.read", nil)
+			return
+		}
+		s.PublishUser(userID, "notification", map[string]any{"kind": kind})
+	}
 	return s
 }
 
@@ -97,8 +106,15 @@ func (s *Service) now() time.Time {
 // Hub is an in-process fan-out for SSE. Notifications are persisted and are
 // not made authoritative by this stream.
 type Hub struct {
-	mu   sync.RWMutex
-	subs map[chan Event]struct{}
+	mu   sync.Mutex
+	subs map[chan Event]eventFilter
+}
+
+type eventFilter struct {
+	userID    string
+	allQuotes bool
+	quotes    map[string]bool
+	private   bool
 }
 
 type Event struct {
@@ -108,35 +124,66 @@ type Event struct {
 	At     time.Time      `json:"at"`
 }
 
-func NewHub() *Hub { return &Hub{subs: map[chan Event]struct{}{}} }
+func NewHub() *Hub { return &Hub{subs: map[chan Event]eventFilter{}} }
 
 func (h *Hub) Subscribe() chan Event {
+	return h.SubscribeFor("", nil, true, true)
+}
+
+func (h *Hub) SubscribeFor(userID string, quotes map[string]bool, allQuotes, private bool) chan Event {
 	ch := make(chan Event, 64)
 	h.mu.Lock()
-	h.subs[ch] = struct{}{}
+	h.subs[ch] = eventFilter{userID: userID, quotes: quotes, allQuotes: allQuotes, private: private}
 	h.mu.Unlock()
 	return ch
 }
 
+func (h *Hub) SetQuotes(ch chan Event, quotes map[string]bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if filter, ok := h.subs[ch]; ok {
+		filter.quotes = quotes
+		h.subs[ch] = filter
+	}
+}
+
 func (h *Hub) Unsubscribe(ch chan Event) {
 	h.mu.Lock()
-	delete(h.subs, ch)
+	if _, ok := h.subs[ch]; ok {
+		delete(h.subs, ch)
+		close(ch)
+	}
 	h.mu.Unlock()
-	close(ch)
 }
 
 func (h *Hub) Publish(ev Event) {
 	if ev.At.IsZero() {
 		ev.At = time.Now().UTC()
 	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	for ch := range h.subs {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for ch, filter := range h.subs {
+		if ev.UserID != "" && (!filter.private || filter.userID != "" && filter.userID != ev.UserID) {
+			continue
+		}
+		if ev.UserID == "" && !filter.allQuotes {
+			id, _ := ev.Data["instrumentId"].(string)
+			if ev.Type != "quote" || !filter.quotes[id] {
+				continue
+			}
+		}
 		select {
 		case ch <- ev:
 		default:
-			// UI streaming is coalescible. A client that falls behind can GET
-			// authoritative state; order evaluation never depends on this hub.
+			if ev.UserID == "" && filter.allQuotes {
+				// Legacy all-quote streams receive every public quote; the next
+				// poll supersedes a skipped one, so do not force a reconnect loop.
+				continue
+			}
+			// A reconnect invalidates client snapshots. A silent drop could
+			// leave private state looking current after a missed change.
+			delete(h.subs, ch)
+			close(ch)
 		}
 	}
 }
@@ -331,6 +378,9 @@ func (s *Service) latestQuote(ctx context.Context, instrumentID string) (storage
 	q, err := s.Store.Quote(ctx, instrumentID)
 	if errors.Is(err, storage.ErrNotFound) {
 		return storage.Quote{}, storage.Err("QUOTE_UNAVAILABLE", "価格を取得できません。再試行してください。", 503)
+	}
+	if err == nil && q.MarketTime.After(s.now().Add(storage.MaxQuoteClockSkew)) {
+		return storage.Quote{}, storage.Err("QUOTE_UNAVAILABLE", "価格時刻が不正です。価格を更新してください。", 503)
 	}
 	return q, err
 }

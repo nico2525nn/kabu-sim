@@ -32,7 +32,7 @@ beforeEach(()=>localStorage.clear())
 it('GTD deadline changes invalidate old estimate, and retry sends exact frozen command/key',async()=>{
  const full={...account,mode:'FULL' as const}
  vi.spyOn(api.orders,'estimate').mockImplementation(async input=>({...estimate,mode:'FULL',type:input.type,quantity:input.quantity??'100'}))
- const fetcher=vi.fn().mockRejectedValueOnce(new TypeError('offline')).mockResolvedValue(new Response('{}',{status:201}))
+ const fetcher=vi.fn().mockRejectedValueOnce(new TypeError('offline')).mockResolvedValue(new Response('{"orders":[{"id":"accepted"}]}',{status:201}))
  vi.stubGlobal('fetch',fetcher)
  render(<OrderTicket open onClose={()=>{}} account={full} detail={{...detail,mode:'FULL'}} instrument={instrument} quote={quote} onDone={()=>{}} />)
  fireEvent.change(screen.getByPlaceholderText('100'),{target:{value:'100'}})
@@ -46,7 +46,7 @@ it('GTD deadline changes invalidate old estimate, and retry sends exact frozen c
  expect(screen.getByRole('button',{name:'確認へ'})).toBeDisabled()
  await waitFor(()=>expect(screen.getByRole('button',{name:'確認へ'})).toBeEnabled())
  fireEvent.click(screen.getByRole('button',{name:'確認へ'}))
- fireEvent.click(screen.getByRole('button',{name:'確定'}))
+ fireEvent.click(screen.getByRole('button',{name:/注文を確定$/}))
  await screen.findByText('offline')
  expect(listUnresolved('acc1')).toHaveLength(1)
  const stored=listUnresolved('acc1')[0]
@@ -69,6 +69,35 @@ it('persisted journal isolates origin/account, stale completion preserves other 
  vi.stubGlobal('location',{origin:'https://a.example'})
  expect(listUnresolved('A')[0].key).toBe(a.key)
  expect((listUnresolved('A')[0].payload as any).expectedVersion).toBe(4)
+})
+
+it('restores an order draft and requires explicit resend of the old command after an incomplete response', async () => {
+  vi.spyOn(api.orders, 'estimate').mockResolvedValue(estimate)
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response('<html>proxy</html>', { status: 200 }))
+    .mockResolvedValueOnce(new Response('{"order":{"id":"accepted","status":"FILLED"}}', { status: 201 }))
+  vi.stubGlobal('fetch', fetcher)
+  const ticket = (version: number) => <OrderTicket open account={{ ...account, version }} detail={detail}
+    viewerId="user1" instrument={instrument} quote={quote} onClose={() => {}} onDone={() => {}} />
+  const firstView = render(ticket(1))
+  fireEvent.change(screen.getByRole('textbox', { name: /金額/ }), { target: { value: '35000' } })
+  await waitFor(() => expect(screen.getByRole('button', { name: '確認へ' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: '確認へ' }))
+  fireEvent.click(screen.getByRole('button', { name: /注文を確定$/ }))
+  await screen.findByText('注文の受付結果を確認できません')
+  expect(listUnresolved('acc1')).toHaveLength(1)
+  firstView.unmount()
+
+  render(ticket(2))
+  expect(screen.getByRole('textbox', { name: /金額/ })).toHaveValue('35000')
+  fireEvent.click(screen.getByRole('button', { name: '前の注文を確認' }))
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(screen.getByText('未受付の場合は注文が実行されます。')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '同じ注文を再送' }))
+  await screen.findByText('約定しました')
+  expect(fetcher.mock.calls[1][1].body).toBe(fetcher.mock.calls[0][1].body)
+  expect(fetcher.mock.calls[1][1].headers['Idempotency-Key']).toBe(fetcher.mock.calls[0][1].headers['Idempotency-Key'])
+  expect(listUnresolved('acc1')).toHaveLength(0)
 })
 
 it('STOP confirmation must display the entered trigger',async()=>{

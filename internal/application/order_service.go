@@ -35,6 +35,11 @@ type OrderInput struct {
 	ValidUntil         string `json:"validUntil"`
 	SellAll            bool   `json:"sellAll"`
 	ExpectedVersion    int    `json:"expectedVersion"`
+	// ExpectedPrice/ExpectedFXRate are the price and settlement FX rate the user
+	// confirmed for an easy order. Easy orders fill at the displayed price,
+	// so a different price at submit time must be re-confirmed, not filled.
+	ExpectedPrice  string `json:"expectedPrice,omitempty"`
+	ExpectedFXRate string `json:"expectedFxRate,omitempty"`
 }
 
 type OrderEstimate struct {
@@ -161,6 +166,20 @@ func (s *Service) buildEstimate(ctx context.Context, userID string, in OrderInpu
 	if !typ.Valid() {
 		return estimateContext{}, storage.Err("VALIDATION", "unsupported order type", 400)
 	}
+	hasBracket := strings.TrimSpace(in.TakeProfitPrice) != "" || strings.TrimSpace(in.StopLossPrice) != ""
+	if hasBracket && (source == "easy" || typ == trading.OCO || effect != rules.Open || (side == trading.Sell && product != rules.Margin)) {
+		return estimateContext{}, storage.Err("VALIDATION", "この注文に利確・損切りは設定できません", 400)
+	}
+	for _, exit := range []struct{ label, price string }{
+		{"利益確定", in.TakeProfitPrice}, {"損切り", in.StopLossPrice},
+	} {
+		if strings.TrimSpace(exit.price) == "" {
+			continue
+		}
+		if _, err := money.PriceTick(string(instrument.Market), exit.price); err != nil {
+			return estimateContext{}, storage.Err("INVALID_PRICE", exit.label+"の価格を確認してください", 400)
+		}
+	}
 	tif := trading.TIF(strings.ToUpper(strings.TrimSpace(in.TIF)))
 	if tif == "" {
 		tif = trading.Day
@@ -214,10 +233,8 @@ func (s *Service) buildEstimate(ctx context.Context, userID string, in OrderInpu
 		fx = decimal.NewFromInt(1)
 	}
 	price := quote.Price
-	if source == "easy" {
-		if s.now().Sub(quote.ReceivedAt) > s.EasyMaxQuoteAge {
-			return estimateContext{}, storage.Err("QUOTE_STALE", "表示価格が古すぎます。価格を更新してください。", 503)
-		}
+	if source == "easy" && !s.easyQuoteEligible(quote, instrument.Market, s.now()) {
+		return estimateContext{}, s.staleEasyQuoteErr(503, instrument.Market)
 	}
 	if typ == trading.Limit && dec(in.LimitPrice).IsPositive() {
 		price = dec(in.LimitPrice)
@@ -329,6 +346,28 @@ func (s *Service) buildEstimate(ctx context.Context, userID string, in OrderInpu
 	}
 	if source != "easy" && acc.Mode == rules.Easy && !(product == rules.Margin && effect == rules.Close) {
 		return estimateContext{}, storage.Err("MODE_BLOCKED", "かんたんでは本格注文を発注できません。金額指定で注文してください。", 409)
+	}
+	if req.Type == trading.OCO {
+		if req.Effect != rules.Close {
+			return estimateContext{}, storage.Err("VALIDATION", "OCOは決済・返済の注文で指定してください", 400)
+		}
+		for _, price := range []string{in.LimitPrice, in.StopPrice} {
+			if _, err := money.PriceTick(string(instrument.Market), price); err != nil {
+				return estimateContext{}, storage.Err("INVALID_PRICE", "OCOの指値・逆指値を確認してください", 400)
+			}
+		}
+		if err := validateExitPrices(quote.Price, side, req.LimitPrice, req.StopPrice); err != nil {
+			return estimateContext{}, err
+		}
+	}
+	if hasBracket {
+		exitSide := trading.Buy
+		if side == trading.Buy {
+			exitSide = trading.Sell
+		}
+		if err := validateExitPrices(quote.Price, exitSide, req.TakeProfitPrice, req.StopLossPrice); err != nil {
+			return estimateContext{}, err
+		}
 	}
 	if err := trading.ValidateRequest(req, mr.LotSize, source != "easy"); err != nil {
 		return estimateContext{}, storage.Err("VALIDATION", err.Error(), 400)
@@ -464,9 +503,36 @@ func (s *Service) PlaceEasyWithKey(ctx context.Context, userID string, in OrderI
 }
 
 func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, meta *IdemMeta) (OrderEstimate, storage.Order, storage.Fill, error) {
+	type receipt struct {
+		Estimate OrderEstimate `json:"estimate"`
+		Fill     storage.Fill  `json:"fill"`
+		Order    storage.Order `json:"order"`
+	}
+	decodeReceipt := func(rec storage.IdempotencyRecord) (receipt, error) {
+		if rec.RequestHash != meta.Hash {
+			return receipt{}, storage.Err("IDEMPOTENCY_CONFLICT", "same key with different request", 409)
+		}
+		var cached receipt
+		err := json.Unmarshal([]byte(rec.ResponseBody), &cached)
+		return cached, err
+	}
+	if meta != nil {
+		rec, found, err := s.Store.Idempotency(ctx, userID, meta.Key)
+		if err != nil {
+			return OrderEstimate{}, storage.Order{}, storage.Fill{}, err
+		}
+		if found {
+			cached, err := decodeReceipt(rec)
+			return cached.Estimate, cached.Order, cached.Fill, err
+		}
+	}
 	in.Type = "easy"
 	ec, err := s.buildEstimate(ctx, userID, in, "easy")
 	if err != nil {
+		var quoteErr *storage.AppError
+		if errors.As(err, &quoteErr) && quoteErr.Code == "QUOTE_STALE" {
+			err = storage.Err("QUOTE_STALE", quoteErr.Message, 409)
+		}
 		return OrderEstimate{}, storage.Order{}, storage.Fill{}, err
 	}
 	if !ec.estimate.CanSubmit {
@@ -475,6 +541,10 @@ func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, m
 			msg = strings.Join(ec.estimate.Reasons, " / ")
 		}
 		return s.estimateView(ec, in), storage.Order{}, storage.Fill{}, storage.Err("ORDER_NOT_SUBMITTABLE", msg, 409)
+	}
+	if (strings.TrimSpace(in.ExpectedPrice) != "" && !dec(in.ExpectedPrice).Equal(ec.quote.Price)) ||
+		(strings.TrimSpace(in.ExpectedFXRate) != "" && !dec(in.ExpectedFXRate).Equal(ec.estimate.FXRate)) {
+		return s.estimateView(ec, in), storage.Order{}, storage.Fill{}, priceChangedErr()
 	}
 	now := s.now()
 	order := storage.Order{AccountID: ec.account.ID, InstrumentID: ec.in.ID, Symbol: ec.in.LocalSymbol, Name: ec.in.Name, Market: ec.in.Market,
@@ -486,23 +556,15 @@ func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, m
 		order.AmountJPY = ec.estimate.GrossNative.Amount.Mul(ec.estimate.FXRate).Round(0)
 	}
 	var fill storage.Fill
+	var replay *receipt
 	err = s.Store.Tx(ctx, func(tx *sql.Tx) error {
 		if meta != nil {
 			if rec, ok, err := s.Store.IdempotencyTx(ctx, tx, userID, meta.Key); err != nil {
 				return err
 			} else if ok {
-				if rec.RequestHash != meta.Hash {
-					return storage.Err("IDEMPOTENCY_CONFLICT", "same key with different request", 409)
-				}
-				var cached struct {
-					Order storage.Order `json:"order"`
-					Fill  storage.Fill  `json:"fill"`
-				}
-				if err := json.Unmarshal([]byte(rec.ResponseBody), &cached); err != nil {
-					return err
-				}
-				order, fill = cached.Order, cached.Fill
-				return nil
+				cached, err := decodeReceipt(rec)
+				replay = &cached
+				return err
 			}
 		}
 		// Re-read account mode and exact balances after the price was frozen.
@@ -510,21 +572,43 @@ func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, m
 		if err != nil {
 			return err
 		}
+		if in.ExpectedVersion > 0 && acc.Version != in.ExpectedVersion {
+			return storage.Err("VERSION_CONFLICT", "口座が更新されました。再読み込みしてください。", 409)
+		}
 		if acc.Mode != rules.Easy {
 			return storage.Err("MODE_BLOCKED", "かんたん注文はかんたん口座でのみ利用できます", 409)
+		}
+		quote, err := s.Store.QuoteTx(ctx, tx, ec.in.ID)
+		if err != nil {
+			return err
+		}
+		if !quote.Price.Equal(ec.quote.Price) {
+			return priceChangedErr()
+		}
+		if !s.easyQuoteEligible(quote, ec.in.Market, s.now()) {
+			return s.staleEasyQuoteErr(409, ec.in.Market)
+		}
+		// executeFillTx re-reads the mid rate inside this transaction. It must
+		// be the mid the confirmed estimate was built from.
+		if ec.in.Currency == money.USD {
+			fxNow, err := s.Store.FXRateTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if !fxNow.Equal(ec.fx) {
+				return priceChangedErr()
+			}
 		}
 		if err := s.Store.InsertOrderTx(ctx, tx, &order); err != nil {
 			return err
 		}
-		quote := ec.quote
-		quote.ReceivedAt = now
 		f, err := s.executeFillTx(ctx, tx, &order, quote, "EASY_DISPLAYED_PRICE", quote.Price)
 		if err != nil {
 			return err
 		}
 		fill = f
 		if meta != nil {
-			body := mustJSON(map[string]any{"estimate": s.estimateView(ec, in), "order": order, "fill": fill})
+			body := mustJSON(receipt{Estimate: s.estimateView(ec, in), Order: order, Fill: fill})
 			if err := s.Store.SaveIdempotencyTx(ctx, tx, userID, meta.Key, meta.Method, meta.Path, meta.Hash, 201, body); err != nil {
 				return err
 			}
@@ -534,10 +618,33 @@ func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, m
 	if err != nil {
 		return s.estimateView(ec, in), storage.Order{}, storage.Fill{}, err
 	}
+	if replay != nil {
+		return replay.Estimate, replay.Order, replay.Fill, nil
+	}
 	s.notifyExecution(ctx, fill)
-	s.PublishUser(userID, "account.updated", map[string]any{"accountId": order.AccountID})
 	view := s.estimateView(ec, in)
 	view.Quantity = fill.Quantity.String()
 	view.Price = fill.Price.String()
 	return view, order, fill, nil
+}
+
+func (s *Service) easyQuoteEligible(quote storage.Quote, market rules.Market, now time.Time) bool {
+	open, _, _, _ := s.Rules.SessionAt(market, now)
+	if open {
+		return s.fullQuoteEligible(quote, market, now)
+	}
+	age := now.Sub(quote.MarketTime)
+	return quote.PriceBasis == "TRADED" && !quote.MarketTime.IsZero() && age >= -storage.MaxQuoteClockSkew && age <= s.EasyMaxQuoteAge
+}
+
+func (s *Service) staleEasyQuoteErr(status int, market rules.Market) error {
+	if open, _, _, _ := s.Rules.SessionAt(market, s.now()); open {
+		// In session only a trade from this session counts; refreshing cannot help until one prints.
+		return storage.Err("QUOTE_STALE", "直近の取引がないため、今は金額指定で注文できません。取引時間外は終値で注文できます。", status)
+	}
+	return storage.Err("QUOTE_STALE", "表示価格が古すぎます。価格を更新してください。", status)
+}
+
+func priceChangedErr() error {
+	return storage.Err("PRICE_CHANGED", "価格が変わりました。新しい価格で確認してください", 409)
 }

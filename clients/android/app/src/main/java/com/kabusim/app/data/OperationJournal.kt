@@ -84,6 +84,21 @@ object OperationJournal {
     fun beginTransfer(context: Context, owner: String, command: TransferInput): Record =
         begin(context, "transfer", owner, mapOf("command" to command))
 
+    fun unresolvedOrder(context: Context, command: OrderInput): Record? {
+        fun economic(body: String) = runCatching {
+            JsonParser.parseString(body).asJsonObject.apply {
+                remove("expectedVersion")
+                remove("memo")
+                remove("expectedPrice")
+                remove("expectedFxRate")
+            }
+        }.getOrNull()
+        val intent = economic(gson.toJson(command)) ?: return null
+        return listUnresolved(context, command.accountId).firstOrNull {
+            it.scope == "order" && economic(it.payloadJson) == intent
+        }
+    }
+
     fun markUnknown(context: Context, record: Record) {
         val name = storageKey(record.origin, record.scope, record.owner, record.fingerprint)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

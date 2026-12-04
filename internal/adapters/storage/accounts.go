@@ -163,7 +163,17 @@ func (s *Store) CreateAccount(ctx context.Context, userID, name string, mode rul
 }
 
 func (s *Store) ListAccounts(ctx context.Context, userID string) ([]Account, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,user_id,name,mode,initial_currency,rule_profile,rule_version,version,created_at,updated_at
+	return listAccounts(ctx, s.DB, userID)
+}
+
+func (s *Store) ListAccountsTx(ctx context.Context, tx *sql.Tx, userID string) ([]Account, error) {
+	return listAccounts(ctx, tx, userID)
+}
+
+func listAccounts(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, userID string) ([]Account, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id,user_id,name,mode,initial_currency,rule_profile,rule_version,version,created_at,updated_at
 		FROM accounts WHERE user_id=? ORDER BY created_at ASC`, userID)
 	if err != nil {
 		return nil, err
@@ -358,7 +368,7 @@ func (s *Store) DepositTx(ctx context.Context, tx *sql.Tx, userID, accountID str
 	if err := validateAmountCap(amount); err != nil {
 		return Account{}, err
 	}
-	if err := s.accrueMarginAccountAsOfTx(ctx, tx, accountID, s.now()); err != nil {
+	if _, err := s.accrueMarginAccountAsOfTx(ctx, tx, accountID, s.now()); err != nil {
 		return Account{}, err
 	}
 	before, _, err := s.EquityTx(ctx, tx, accountID)
@@ -1035,24 +1045,26 @@ func (s *Store) SetFXOrdered(ctx context.Context, rate decimal.Decimal, marketTi
 		return false, err
 	}
 	now := s.now()
-	if mt.After(now.Add(2 * time.Minute)) {
+	future := now.Add(MaxQuoteClockSkew)
+	if mt.After(future) {
 		return false, nil
 	}
-	stale := now.Sub(mt) > 15*time.Minute
+	stale := FXQuoteStale(now, mt)
 	res, err := s.DB.ExecContext(ctx, `INSERT INTO quotes(instrument_id,price,previous_close,currency,market_time,provider_time,received_at,source,price_basis,market_state,stale,raw_json)
 		VALUES('FX:USDJPY',?, '0','JPY',?,?,?,?, 'TRADED','OPEN',?, '{}')
 		ON CONFLICT(instrument_id) DO UPDATE SET price=excluded.price,market_time=excluded.market_time,provider_time=excluded.provider_time,
 		received_at=excluded.received_at,source=excluded.source,price_basis=excluded.price_basis,market_state='OPEN',stale=excluded.stale
-		WHERE julianday(excluded.market_time) >= julianday(quotes.market_time)`,
-		rate.String(), marketTime, marketTime, fmtTime(now), source, boolInt(stale))
+		WHERE julianday(excluded.market_time) >= julianday(quotes.market_time) OR julianday(quotes.market_time)>julianday(?)`,
+		rate.String(), marketTime, marketTime, fmtTime(now), source, boolInt(stale), fmtTime(future))
 	if err != nil {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
-	if n == 0 && stale {
-		_, _ = s.DB.ExecContext(ctx, `UPDATE quotes SET stale=1 WHERE instrument_id='FX:USDJPY'`)
-	}
 	return n > 0, nil
+}
+
+func FXQuoteStale(now, marketTime time.Time) bool {
+	return now.Sub(marketTime) > 15*time.Minute
 }
 
 // AddMarginCall sets a call deadline only on first breach, preserving an

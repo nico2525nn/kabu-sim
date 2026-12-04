@@ -3,19 +3,23 @@ import type { ReactNode } from 'react'
 import { ApiError, auth, accounts as accountsApi, notifications as notificationsApi, settings as settingsApi, system, connectEvents } from './api'
 import type { AccountSummary, AuthPayload, Capabilities, Density, Notification, Settings, User, Quote } from './types'
 import { mergeStreamQuote } from './format'
+import { readView, viewKey, writeView } from './viewStorage'
 
 type AppContextValue = {
   booting: boolean
   user: User | null
   settings: Settings | null
   accounts: AccountSummary[]
+  accountsStatus: 'loading' | 'ready' | 'error'
   selectedAccountId: string | null
   selectedAccount: AccountSummary | null
   notifications: Notification[]
   unread: number
   capabilities: Capabilities | null
   sseStatus: 'connecting' | 'open' | 'error'
+  ordersRevision: number
   lastQuotes: Record<string, Quote>
+  observeInstrument: (instrumentId: string) => () => void
   login: (email: string, password: string) => Promise<void>
   register: (input: { email: string; password: string; mode: 'EASY' | 'FULL'; initialFunds: string; accountName?: string }) => Promise<void>
   logout: () => Promise<void>
@@ -30,23 +34,35 @@ type AppContextValue = {
 
 const AppContext = createContext<AppContextValue | null>(null)
 
-const SELECTED = 'kabu.account'
-
 export function AppProvider({ children }: { children: ReactNode }) {
   const [booting, setBooting] = useState(true)
   const [user, setUser] = useState<User | null>(null)
   const [settings, setSettings] = useState<Settings | null>(null)
   const [accounts, setAccounts] = useState<AccountSummary[]>([])
-  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(() => localStorage.getItem(SELECTED))
+  const [accountsStatus, setAccountsStatus] = useState<AppContextValue['accountsStatus']>('loading')
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null)
+  const viewer = useRef<string | undefined>(undefined)
   const [notifications, setNotifications] = useState<Notification[]>([])
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null)
   const [sseStatus, setSseStatus] = useState<'connecting' | 'open' | 'error'>('connecting')
+  const [ordersRevision, setOrdersRevision] = useState(0)
   const [lastQuotes, setLastQuotes] = useState<Record<string, Quote>>({})
   const [toast, setToast] = useState<string | null>(null)
   const toastTimer = useRef<number | null>(null)
   // Every credential/identity transition invalidates all private in-flight
   // responses. A stale A response must never repopulate B's session.
   const sessionEpoch = useRef(0)
+  const accountRead = useRef(0)
+  const notificationRead = useRef(0)
+  const settingsRead = useRef(0)
+  const settingsWrites = useRef(Promise.resolve())
+
+  const refreshSettings = useCallback(async () => {
+    const epoch = sessionEpoch.current
+    const read = ++settingsRead.current
+    const next = await settingsApi.get()
+    if (epoch === sessionEpoch.current && read === settingsRead.current) setSettings(next)
+  }, [])
 
   const showToast = useCallback((message: string) => {
     setToast(message)
@@ -56,22 +72,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const refreshAccounts = useCallback(async () => {
     const epoch = sessionEpoch.current
-    const overview = await accountsApi.list()
-    if (epoch !== sessionEpoch.current) return
+    const read = ++accountRead.current
+    const currentRead = () => epoch === sessionEpoch.current && read === accountRead.current
+    setAccountsStatus((status) => status === 'error' ? 'loading' : status)
+    let overview
+    try {
+      overview = await accountsApi.list()
+    } catch (error) {
+      if (currentRead()) setAccountsStatus('error')
+      throw error
+    }
+    if (!currentRead()) return
+    setAccountsStatus('ready')
     setAccounts(overview.accounts)
     setSelectedAccountId((current) => {
-      const valid = current && overview.accounts.some((a) => a.id === current)
-      const next = valid ? current : overview.accounts[0]?.id ?? null
-      if (next) localStorage.setItem(SELECTED, next)
-      else localStorage.removeItem(SELECTED)
+      const key = viewKey(viewer.current, 'selected-account')
+      const stored = current ?? readView<string | null>(key, null)
+      const next = overview.accounts.some((a) => a.id === stored) ? stored : overview.accounts[0]?.id ?? null
+      writeView(key, next)
       return next
     })
   }, [])
 
   const refreshNotifications = useCallback(async () => {
     const epoch = sessionEpoch.current
+    const read = ++notificationRead.current
     const result = await notificationsApi.list(false)
-    if (epoch !== sessionEpoch.current) return
+    if (epoch !== sessionEpoch.current || read !== notificationRead.current) return
     setNotifications(result.notifications)
   }, [])
 
@@ -82,9 +109,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       try {
         const me = await auth.me()
         if (cancelled || epoch !== sessionEpoch.current) return
+        viewer.current = me.user.id
         setUser(me.user)
         setSettings(me.settings)
-        await Promise.all([refreshAccounts(), refreshNotifications()])
+        await Promise.allSettled([refreshAccounts(), refreshNotifications()])
         try {
           const caps = await system.capabilities()
           if (!cancelled && epoch === sessionEpoch.current) setCapabilities(caps)
@@ -98,46 +126,113 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => { cancelled = true }
   }, [refreshAccounts, refreshNotifications])
 
+  const observeInstrument = useCallback((instrument: string) => {
+    const epoch = sessionEpoch.current
+    return connectEvents((event) => {
+      if (event.type !== 'quote' || epoch !== sessionEpoch.current) return
+      const { instrumentId, currency } = event.data
+      if (instrumentId !== instrument || (currency !== 'JPY' && currency !== 'USD')) return
+      const quote: Quote = {
+        instrumentId, price: String(event.data.price ?? ''), previousClose: String(event.data.previousClose ?? ''),
+        dayHigh: '', dayLow: '', volume: '', currency,
+        marketTime: String(event.data.marketTime ?? ''), providerTime: '', receivedAt: String(event.data.receivedAt ?? ''),
+        source: String(event.data.source ?? ''), priceBasis: String(event.data.priceBasis ?? ''),
+        marketState: String(event.data.marketState ?? ''), stale: Boolean(event.data.stale),
+      }
+      setLastQuotes((prev) => ({ ...prev, [instrument]: mergeStreamQuote(prev[instrument], quote) }))
+    }, undefined, { instrument })
+  }, [])
+
   useEffect(() => {
     if (!user) return
+    const epoch = sessionEpoch.current
+    type Resource = 'accounts' | 'notifications' | 'settings' | 'orders'
+    const resync: Resource[] = ['accounts', 'notifications', 'settings', 'orders']
+    const dirty = new Set<Resource>()
+    let timer: number | undefined
+    let valuationTimer: number | undefined
+    let disconnected = false
+    const sync = (resources: Resource[]) => {
+      resources.forEach((resource) => dirty.add(resource))
+      if (timer !== undefined || document.visibilityState === 'hidden') return
+      timer = window.setTimeout(() => {
+        timer = undefined
+        if (epoch !== sessionEpoch.current || document.visibilityState === 'hidden') return
+        const due = [...dirty]
+        dirty.clear()
+        for (const resource of due) {
+          if (resource === 'orders') { setOrdersRevision((n) => n + 1); continue }
+          const job = resource === 'accounts' ? refreshAccounts()
+            : resource === 'notifications' ? refreshNotifications()
+              : refreshSettings()
+          void job.catch(() => { dirty.add(resource) })
+        }
+      }, 250)
+    }
     const close = connectEvents((event) => {
-      if (event.type === 'quote') {
-        const id = typeof event.data.instrumentId === 'string' ? event.data.instrumentId : null
-        const currency = event.data.currency
-        if (id && (currency === 'JPY' || currency === 'USD')) {
-          const quote: Quote = {
-              instrumentId: id,
-              price: String(event.data.price ?? ''),
-              previousClose: String(event.data.previousClose ?? ''),
-              dayHigh: '', dayLow: '', volume: '', currency,
-              marketTime: String(event.data.marketTime ?? ''),
-              providerTime: '', receivedAt: String(event.data.receivedAt ?? ''),
-              source: String(event.data.source ?? ''), priceBasis: String(event.data.priceBasis ?? ''),
-              marketState: String(event.data.marketState ?? ''), stale: Boolean(event.data.stale),
-          }
-          setLastQuotes((prev) => ({ ...prev, [id]: mergeStreamQuote(prev[id], quote) }))
+      if (epoch !== sessionEpoch.current) return
+      if (event.type === 'valuation') {
+        if (valuationTimer === undefined) {
+          valuationTimer = window.setTimeout(() => {
+            valuationTimer = undefined
+            sync(['accounts'])
+          }, 30000)
         }
         return
       }
-      // These events mean authoritative state changed. GET is the source of truth.
-      void refreshAccounts()
-      void refreshNotifications()
-      if (event.type === 'notification') showToast('通知があります')
-    }, setSseStatus)
-    const accountTimer = window.setInterval(() => void refreshAccounts(), 30000)
-    const noticeTimer = window.setInterval(() => void refreshNotifications(), 60000)
-    return () => { close(); window.clearInterval(accountTimer); window.clearInterval(noticeTimer) }
-  }, [user, refreshAccounts, refreshNotifications, showToast])
+      if (event.type === 'notification' || event.type === 'notification.read') {
+        sync(['notifications'])
+        if (event.type === 'notification' && document.visibilityState !== 'hidden') showToast('通知があります')
+        return
+      }
+      if (event.type === 'settings.updated') sync(['settings'])
+      if (event.type?.startsWith('order.') || event.type === 'transfer' || event.type === 'margin.liquidated') sync(['orders'])
+      if (event.type?.startsWith('account.') || event.type?.startsWith('order.') ||
+          event.type?.startsWith('margin.') || event.type === 'transfer') sync(['accounts'])
+    }, (status) => {
+      if (epoch !== sessionEpoch.current) return
+      setSseStatus(status)
+      if (status === 'error') {
+        disconnected = true
+      } else {
+        sync(resync)
+        disconnected = false
+      }
+    }, 'portfolio')
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') sync(resync)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    const recovery = window.setInterval(() => {
+      if (disconnected) sync(['accounts', 'notifications', 'orders'])
+      else if (dirty.size) sync([])
+    }, 60000)
+    return () => {
+      close()
+      document.removeEventListener('visibilitychange', onVisible)
+      window.clearInterval(recovery)
+      window.clearTimeout(timer)
+      window.clearTimeout(valuationTimer)
+    }
+  }, [user, refreshAccounts, refreshNotifications, refreshSettings, showToast])
 
   const finishAuth = useCallback(async (payload: AuthPayload, epoch: number) => {
     if (epoch !== sessionEpoch.current) return
+    if (viewer.current !== payload.user.id) {
+      setSelectedAccountId(null)
+      setAccounts([])
+      setAccountsStatus('loading')
+      setNotifications([])
+      setLastQuotes({})
+    }
+    viewer.current = payload.user.id
     setUser(payload.user)
     setBooting(false)
     try {
       const me = await auth.me()
       if (epoch === sessionEpoch.current) setSettings(me.settings)
     } catch { /* settings are optional */ }
-    await Promise.all([refreshAccounts(), refreshNotifications()])
+    await Promise.allSettled([refreshAccounts(), refreshNotifications()])
   }, [refreshAccounts, refreshNotifications])
 
   const login = useCallback(async (email: string, password: string) => {
@@ -153,34 +248,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [finishAuth])
 
   const logout = useCallback(async () => {
-    ++sessionEpoch.current
+    const epoch = ++sessionEpoch.current
     try { await auth.logout() } catch { /* session may already be gone */ }
+    if (epoch !== sessionEpoch.current) return
+    viewer.current = undefined
     setUser(null)
     setSettings(null)
     setAccounts([])
+    setAccountsStatus('loading')
     setNotifications([])
     setSelectedAccountId(null)
     setLastQuotes({})
     setCapabilities(null)
-    localStorage.removeItem(SELECTED)
   }, [])
 
   const selectAccount = useCallback((id: string) => {
-    localStorage.setItem(SELECTED, id)
+    writeView(viewKey(viewer.current, 'selected-account'), id)
     setSelectedAccountId(id)
   }, [])
 
-  const updateSettings = useCallback(async (patch: Partial<Pick<Settings, 'density' | 'notifications' | 'dailySummary' | 'timezone'>>) => {
+  const updateSettings = useCallback((patch: Partial<Pick<Settings, 'density' | 'notifications' | 'dailySummary' | 'timezone'>>) => {
     const epoch = sessionEpoch.current
-    const next = await settingsApi.patch(patch)
-    if (epoch === sessionEpoch.current) setSettings(next)
+    const write = settingsWrites.current.then(async () => {
+      if (epoch !== sessionEpoch.current) return
+      const next = await settingsApi.patch(patch)
+      if (epoch === sessionEpoch.current) {
+        settingsRead.current++
+        setSettings(next)
+      }
+    })
+    settingsWrites.current = write.catch(() => undefined)
+    return write
   }, [])
 
-  const setDensity = useCallback(async (density: Density) => {
-    const epoch = sessionEpoch.current
-    const next = await settingsApi.patch({ density })
-    if (epoch === sessionEpoch.current) setSettings(next)
-  }, [])
+  const setDensity = useCallback((density: Density) => updateSettings({ density }), [updateSettings])
 
   const selectedAccount = useMemo(
     () => accounts.find((a) => a.id === selectedAccountId) ?? accounts[0] ?? null,
@@ -190,8 +291,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const unread = useMemo(() => notifications.filter((n) => !n.readAt).length, [notifications])
 
   const value: AppContextValue = {
-    booting, user, settings, accounts, selectedAccountId: selectedAccount?.id ?? null, selectedAccount,
-    notifications, unread, capabilities, sseStatus, lastQuotes,
+    booting, user, settings, accounts, accountsStatus, selectedAccountId: selectedAccount?.id ?? null, selectedAccount,
+    notifications, unread, capabilities, sseStatus, ordersRevision, lastQuotes, observeInstrument,
     login, register, logout, refreshAccounts, refreshNotifications, selectAccount,
     updateSettings, setDensity, toast, showToast,
   }

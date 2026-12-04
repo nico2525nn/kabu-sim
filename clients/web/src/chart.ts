@@ -80,3 +80,10 @@ export function drawingKey(d: Drawing): string {
 export function clampDrawingPrice(price: number, low: number, high: number): number {
   return Math.min(high, Math.max(low, price))
 }
+
+export function validChartInterval(range: string, interval: string): boolean {
+  if (interval === '1m') return range === '1d' || range === '5d'
+  if (interval === '5m' || interval === '15m' || interval === '30m') return ['1d', '5d', '1mo'].includes(range)
+  if (interval === '60m') return range !== '5y'
+  return true
+}

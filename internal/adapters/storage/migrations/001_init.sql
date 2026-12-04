@@ -45,6 +45,16 @@ CREATE TABLE IF NOT EXISTS accounts (
 );
 CREATE INDEX IF NOT EXISTS idx_accounts_user ON accounts(user_id, created_at);
 
+CREATE TABLE IF NOT EXISTS portfolio_daily (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  captured_at_ns INTEGER NOT NULL,
+  total_assets_jpy TEXT NOT NULL,
+  funding_jpy TEXT NOT NULL,
+  estimated INTEGER NOT NULL,
+  PRIMARY KEY(user_id, day)
+);
+
 CREATE TABLE IF NOT EXISTS account_mode_history (
   id TEXT PRIMARY KEY,
   account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -136,9 +146,20 @@ CREATE TABLE IF NOT EXISTS instruments (
   lot_size TEXT NOT NULL,
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  name_en TEXT NOT NULL DEFAULT '',
+  segment TEXT NOT NULL DEFAULT '',
+  sector TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_instruments_name ON instruments(name);
+-- JPX listed-company file: Japanese names and classifications by local code.
+CREATE TABLE IF NOT EXISTS jp_listings (
+  code TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  segment TEXT NOT NULL DEFAULT '',
+  sector TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_instruments_market ON instruments(market, quote_type);
 CREATE INDEX IF NOT EXISTS idx_instruments_local ON instruments(local_symbol);
 
@@ -294,6 +315,7 @@ CREATE TABLE IF NOT EXISTS fills (
   sec_fee_native TEXT NOT NULL DEFAULT '0',
   settlement_currency TEXT NOT NULL,
   settled_amount_jpy TEXT NOT NULL,
+  settled_amount TEXT NOT NULL DEFAULT '',
   price_basis TEXT NOT NULL DEFAULT 'UNKNOWN',
   quote_time TEXT NOT NULL,
   market_time TEXT NOT NULL,

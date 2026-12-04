@@ -35,4 +35,16 @@ describe('uncertain operation retry', () => {
     markOperationFailed(op, 'definitive')
     expect(listUnresolved('acc1')).toHaveLength(0)
   })
+
+  it.each([
+    [408, 'HTTP_ERROR'],
+    [429, 'RATE_LIMITED'],
+    [409, 'IDEMPOTENCY_CONFLICT'],
+  ] as const)('keeps the original order after %s %s', async (status, code) => {
+    const payload = { accountId: 'acc1', instrumentId: 'JP:7203', side: 'BUY', type: 'easy', amountJpy: '10000' }
+    const op = beginOperation('order', 'acc1', payload, 1)
+    vi.spyOn(api.orders, 'easy').mockRejectedValueOnce(new api.ApiError(status, code, 'try again'))
+    expect((await retryOperation(op)).ok).toBe(false)
+    expect(listUnresolved('acc1')).toMatchObject([{ key: op.key, status: 'unknown' }])
+  })
 })

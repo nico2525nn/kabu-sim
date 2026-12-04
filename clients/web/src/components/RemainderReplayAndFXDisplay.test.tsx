@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { OrderTicket } from './OrderTicket'
 import * as api from '../api'
@@ -39,9 +39,9 @@ it('real request serializer sends identical remainder command and key after remo
  vi.mocked(api.accounts.get).mockResolvedValue({...detail,holdings:[{id:'h1',instrumentId:'JP:7203',symbol:'7203',name:'Toyota',quantity:'1.2',avgCost:'100',price:'100',marketValueJpy:'120',unrealizedJpy:'0',fractionalRemainder:'0.2'} as never]})
  vi.spyOn(api.accounts,'remainderEstimate').mockResolvedValue({accountId:'acc1',instrumentId:'JP:7203',quantity:'0.2',price:'100',amountJpy:'20',feesNative:'0',currency:'JPY',proceedsJpy:'20',canSubmit:true,reasons:[],expectedVersion:1} as never)
  const requests:Array<{url:string,init:RequestInit}>=[]
- vi.stubGlobal('fetch',vi.fn(async(url:string,init:RequestInit)=>{requests.push({url,init});if(requests.length===1)throw new TypeError('response lost');return new Response('{}',{status:200})}))
+ vi.stubGlobal('fetch',vi.fn(async(url:string,init:RequestInit)=>{if((init?.method??'GET')==='GET')return new Response('{"orders":[]}',{status:200});requests.push({url,init});if(requests.length===1)throw new TypeError('response lost');return new Response('{"order":{"id":"remainder-order"}}',{status:200})}))
  const mounted=render(<MemoryRouter initialEntries={['/accounts/acc1']}><Routes><Route path="/accounts/:accountId" element={<AccountPage/>}/></Routes></MemoryRouter>)
- fireEvent.click(await screen.findByRole('button',{name:'端株'}))
+ fireEvent.click(await within(await screen.findByRole('table')).findByRole('button',{name:'端株を売却'}))
  fireEvent.click(await screen.findByRole('button',{name:'売却'}))
  await screen.findByText('response lost')
  mounted.unmount()
@@ -55,7 +55,7 @@ it('real request serializer sends identical remainder command and key after remo
 it('FX review labels the receipt as an estimate using the execution rate',async()=>{
  vi.spyOn(api.conversions,'quote').mockResolvedValue({toAmount:'66.5557',toCurrency:'USD',rate:'0.00665557',fxMid:'150.0000',spreadJpy:'17',asOf:'2026-11-30T01:00:00Z'} as never)
  const requests:Array<{url:string,init:RequestInit}>=[]
- vi.stubGlobal('fetch',vi.fn(async(url:string,init:RequestInit)=>{requests.push({url,init});throw new TypeError('inspect final financial command')}))
+ vi.stubGlobal('fetch',vi.fn(async(url:string,init:RequestInit)=>{if((init?.method??'GET')==='GET')return new Response('{"orders":[]}',{status:200});requests.push({url,init});throw new TypeError('inspect final financial command')}))
  render(<MemoryRouter initialEntries={['/accounts/acc1']}><Routes><Route path="/accounts/:accountId" element={<AccountPage/>}/></Routes></MemoryRouter>)
  fireEvent.click(await screen.findByRole('button',{name:'両替'}))
  fireEvent.click(within(screen.getByRole('dialog',{name:'両替'})).getByRole('button',{name:'確認'}))

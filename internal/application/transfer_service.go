@@ -116,7 +116,7 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 		acc := p.AccruedInterestJPY.Add(p.AccruedBorrowJPY).Mul(qty).Div(p.Quantity)
 		eq := dep.Add(pnl.Mul(rate)).Sub(acc).Round(0)
 		total = total.Add(eq)
-		items = append(items, map[string]any{"kind": "MARGIN", "positionId": p.ID, "instrumentId": p.InstrumentID, "symbol": p.Symbol,
+		items = append(items, map[string]any{"kind": "MARGIN", "positionId": p.ID, "instrumentId": p.InstrumentID, "symbol": p.Symbol, "currency": p.Currency,
 			"side": p.Side, "quantity": qty.String(), "entryPrice": p.EntryPrice.String(), "valueJpy": eq.StringFixed(0),
 			"accruedFeesJpy": acc.StringFixed(0), "openedAt": p.OriginalOpenedAt.Format(time.RFC3339)})
 	}
@@ -131,8 +131,7 @@ func (s *Service) TransferWithKey(ctx context.Context, userID string, in storage
 	if err != nil {
 		return storage.TransferResult{}, err
 	}
-	s.PublishUser(userID, "account.updated", map[string]any{"accountId": in.FromAccountID, "transferId": res.ID})
-	s.PublishUser(userID, "account.updated", map[string]any{"accountId": in.ToAccountID, "transferId": res.ID})
+	s.PublishUser(userID, "transfer", map[string]any{"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "transferId": res.ID})
 	s.Store.CreateNotification(ctx, userID, "TRANSFER", "口座間移行", "資産を移行しました", map[string]any{"transferId": res.ID,
 		"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "valueJpy": res.ValueJPY})
 	return res, nil
@@ -150,8 +149,7 @@ func (s *Service) Transfer(ctx context.Context, userID string, in storage.Transf
 		}
 		return storage.TransferResult{}, err
 	}
-	s.PublishUser(userID, "account.updated", map[string]any{"accountId": in.FromAccountID, "transferId": res.ID})
-	s.PublishUser(userID, "account.updated", map[string]any{"accountId": in.ToAccountID, "transferId": res.ID})
+	s.PublishUser(userID, "transfer", map[string]any{"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "transferId": res.ID})
 	s.Store.CreateNotification(ctx, userID, "TRANSFER", "口座間移行", "資産を移行しました", map[string]any{"transferId": res.ID,
 		"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "valueJpy": res.ValueJPY})
 	return res, nil

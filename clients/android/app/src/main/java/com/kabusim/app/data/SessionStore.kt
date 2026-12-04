@@ -1,6 +1,7 @@
 package com.kabusim.app.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -29,6 +30,37 @@ class SessionStore(context: Context) {
         }
     }
     fun email(): String = prefs.getString("email", "") ?: ""
+
+    /**
+     * Screen view context (tab, range, query, scroll anchor) scoped to the
+     * signed-in user and the actual API server. Never stores estimates,
+     * confirmations or order commands.
+     */
+    fun viewValue(area: String, vararg parts: String): String? = views().read(area, *parts)
+
+    fun writeViewValue(value: String?, area: String, vararg parts: String) {
+        views().write(value, area, *parts)
+    }
+
+    fun views(): ViewPreferences = synchronized(lock) {
+        val owner = email()
+        ViewPreferences(prefs, if (owner.isBlank()) null else "view|v1|${baseUrl()}|$owner|")
+    }
+
+    class ViewPreferences internal constructor(private val prefs: SharedPreferences, private val prefix: String?) {
+        fun read(area: String, vararg parts: String): String? =
+            key(area, parts)?.let { prefs.getString(it, null) }
+
+        fun write(value: String?, area: String, vararg parts: String) {
+            val key = key(area, parts) ?: return
+            prefs.edit().apply { if (value.isNullOrEmpty()) remove(key) else putString(key, value) }.apply()
+        }
+
+        private fun key(area: String, parts: Array<out String>): String? {
+            val encoded = parts.joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8") }
+            return prefix?.let { "$it$area|$encoded" }
+        }
+    }
 
     fun token(): String? = synchronized(lock) { tokenLocked() }
     fun snapshot(): Snapshot = synchronized(lock) { Snapshot(baseUrl(), tokenLocked(), email()) }

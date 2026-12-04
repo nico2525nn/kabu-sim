@@ -20,17 +20,25 @@ class ApiClient(
         .build(),
 ) {
     private data class Connection(val baseUrl: String, val token: String?)
+    private data class MarketRead(val expiry: Long, val value: Any)
     @Volatile private var connection = Connection(baseUrl, null)
+    private val marketReads = LinkedHashMap<String, MarketRead>()
 
     var baseUrl: String
         get() = connection.baseUrl
         set(value) = synchronized(this) {
-            if (value != connection.baseUrl) connection = Connection(value, null)
+            if (value != connection.baseUrl) {
+                connection = Connection(value, null)
+                marketReads.clear()
+            }
         }
 
     var token: String?
         get() = connection.token
-        set(value) = synchronized(this) { connection = connection.copy(token = value) }
+        set(value) = synchronized(this) {
+            if (value != connection.token) marketReads.clear()
+            connection = connection.copy(token = value)
+        }
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun login(email: String, password: String): AuthResponse =
@@ -52,11 +60,14 @@ class ApiClient(
 
     suspend fun accounts(): AccountsOverview = call("GET", "/accounts")
     suspend fun account(id: String): AccountDetail = call("GET", "/accounts/$id")
+    suspend fun portfolioAnalytics(range: String): PortfolioAnalytics = call("GET", "/portfolio/analytics?range=${enc(range)}")
     suspend fun createAccount(name: String, mode: String, initialFunds: String, currency: String = "JPY"): AccountCreateResponse =
         call("POST", "/accounts", mapOf("name" to name, "mode" to mode, "initialFunds" to initialFunds, "currency" to currency))
     suspend fun patchAccount(id: String, body: Map<String, Any?>): AccountDetail = call("PATCH", "/accounts/$id", body)
     suspend fun deposit(id: String, currency: String, amount: String, key: String = idem()): AccountSummaryResponse =
-        call("POST", "/accounts/$id/deposits", mapOf("currency" to currency, "amount" to amount), key)
+        confirmed(call<AccountSummaryResponse>("POST", "/accounts/$id/deposits", mapOf("currency" to currency, "amount" to amount), key)) {
+            it.account.id == id
+        }
     suspend fun chartPrefs(accountId: String, instrumentId: String): ChartPrefs =
         call("GET", "/accounts/$accountId/instruments/${enc(instrumentId)}/chart-prefs")
     suspend fun saveChartPrefs(accountId: String, instrumentId: String, prefs: ChartPrefs): ChartPrefs =
@@ -64,16 +75,16 @@ class ApiClient(
     suspend fun remainderEstimate(accountId: String, instrumentId: String): RemainderEstimate =
         call("GET", "/accounts/$accountId/holdings/${enc(instrumentId)}/sell-remainder/estimate")
     suspend fun sellRemainder(accountId: String, instrumentId: String, key: String = idem(),
-                              quantity: String, price: String, expectedVersion: Int): Map<String, Any?> =
-        call("POST", "/accounts/$accountId/holdings/${enc(instrumentId)}/sell-remainder",
-            mapOf("quantity" to quantity, "price" to price, "expectedVersion" to expectedVersion), key)
+                              quantity: String, price: String, expectedVersion: Int): OrderData =
+        confirmed(call<OrderData>("POST", "/accounts/$accountId/holdings/${enc(instrumentId)}/sell-remainder",
+            mapOf("quantity" to quantity, "price" to price, "expectedVersion" to expectedVersion), key)) { !it.order?.id.isNullOrBlank() }
 
     suspend fun search(query: String, market: String): SearchResponse = call("GET", "/instruments/search?q=${enc(query)}&market=$market")
     suspend fun instrument(id: String): InstrumentDetailResponse = call("GET", "/instruments/${enc(id)}")
     suspend fun refreshQuote(id: String): QuoteResponse = call("POST", "/instruments/${enc(id)}/refresh", emptyMap<String, Any>())
-    suspend fun bars(id: String, range: String, interval: String): BarsResult = call("GET", "/instruments/${enc(id)}/bars?range=$range&interval=$interval")
-    suspend fun company(id: String): CompanyResult = call("GET", "/instruments/${enc(id)}/company")
-    suspend fun events(id: String): EventsResult = call("GET", "/instruments/${enc(id)}/events")
+    suspend fun bars(id: String, range: String, interval: String): BarsResult = marketRead("/instruments/${enc(id)}/bars?range=$range&interval=$interval", 15000)
+    suspend fun company(id: String): CompanyResult = marketRead("/instruments/${enc(id)}/company", 120000)
+    suspend fun events(id: String): EventsResult = marketRead("/instruments/${enc(id)}/events", 120000)
     suspend fun rankings(market: String, preset: String, minPrice: String = "", minVolume: String = "", sort: String = "", limit: Int = 50): RankingResult {
         val q = buildString {
             append("?market=$market&preset=$preset&limit=$limit")
@@ -88,19 +99,43 @@ class ApiClient(
     suspend fun removeWatch(id: String) { callUnit("DELETE", "/watchlist/${enc(id)}", null) }
 
     suspend fun estimate(input: OrderInput): OrderEstimate = call("POST", "/orders/estimate", input)
-    suspend fun easy(input: OrderInput, key: String = idem()): OrderData = call("POST", "/orders/easy", input, key)
-    suspend fun place(input: OrderInput, key: String = idem()): OrderData = call("POST", "/orders", input, key)
-    suspend fun orders(accountId: String, status: String = ""): OrdersResponse =
-        call("GET", "/orders?accountId=$accountId${if (status.isNotBlank()) "&status=$status" else ""}")
+    suspend fun easy(input: OrderInput, key: String = idem()): OrderData = submitOrder("/orders/easy", input, key)
+    suspend fun place(input: OrderInput, key: String = idem()): OrderData = submitOrder("/orders", input, key)
+
+    private suspend fun submitOrder(path: String, input: OrderInput, key: String): OrderData {
+        val receipt = call<OrderData>("POST", path, input, key)
+        check(!receipt.order?.id.isNullOrBlank() || receipt.orders.any { it.id.isNotBlank() }) {
+            "注文の受付結果を確認できません"
+        }
+        return receipt
+    }
+    suspend fun orders(accountId: String, status: String = "", limit: Int? = null, beforeId: String? = null): OrdersResponse {
+        val query = buildString {
+            append("?accountId=${enc(accountId)}")
+            if (status.isNotBlank()) append("&status=${enc(status)}")
+            limit?.let { append("&limit=$it") }
+            beforeId?.let { append("&beforeId=${enc(it)}") }
+        }
+        return call("GET", "/orders$query")
+    }
     suspend fun order(id: String): OrderDetailResponse = call("GET", "/orders/$id")
     suspend fun cancel(id: String): CancelResponse = call("POST", "/orders/$id/cancel", emptyMap<String, Any>())
 
     suspend fun transferPreview(input: TransferInput): TransferPreview = call("POST", "/transfers/preview", input)
-    suspend fun transfer(input: TransferInput, key: String = idem()): TransferResult = call("POST", "/transfers", input, key)
+    suspend fun transfer(input: TransferInput, key: String = idem()): TransferResult =
+        confirmed(call<TransferResult>("POST", "/transfers", input, key)) { it.id.isNotBlank() }
     suspend fun conversionQuote(from: String, to: String, amount: String): ConversionQuote =
         call("POST", "/conversions/quote", mapOf("fromCurrency" to from, "toCurrency" to to, "amount" to amount))
     suspend fun convert(accountId: String, from: String, to: String, amount: String, key: String = idem()): ConversionQuote =
-        call("POST", "/conversions", mapOf("accountId" to accountId, "fromCurrency" to from, "toCurrency" to to, "amount" to amount), key)
+        confirmed(call<ConversionQuote>("POST", "/conversions", mapOf("accountId" to accountId, "fromCurrency" to from, "toCurrency" to to, "amount" to amount), key)) {
+            it.fromCurrency == from && it.toCurrency == to &&
+                it.fromAmount.toBigDecimalOrNull()?.signum() == 1 && it.rate.toBigDecimalOrNull()?.signum() == 1
+        }
+
+    private fun <T> confirmed(receipt: T, valid: (T) -> Boolean): T {
+        check(receipt != null && valid(receipt)) { "送信結果を確認できません" }
+        return receipt
+    }
 
     suspend fun alerts(): AlertResponse = call("GET", "/alerts")
     suspend fun createAlert(instrumentId: String, condition: String, price: String): Alert = call("POST", "/alerts", mapOf("instrumentId" to instrumentId, "condition" to condition, "price" to price))
@@ -114,12 +149,30 @@ class ApiClient(
         return call("GET", "/notifications$q")
     }
     suspend fun readNotifications(ids: List<String> = emptyList()) { callUnit("POST", "/notifications/read", mapOf("ids" to ids)) }
-    suspend fun journal(accountId: String): JournalResponse = call("GET", "/journal?accountId=$accountId")
+    suspend fun journal(accountId: String, orderId: String? = null, instrumentId: String? = null): JournalResponse =
+        call("GET", "/journal?accountId=${enc(accountId)}" + (orderId?.let { "&orderId=${enc(it)}" } ?: "") +
+            (instrumentId?.let { "&instrumentId=${enc(it)}" } ?: ""))
     suspend fun addJournal(accountId: String, instrumentId: String, orderId: String, body: String): JournalNote =
         call("POST", "/journal", mapOf("accountId" to accountId, "instrumentId" to instrumentId, "orderId" to orderId, "body" to body))
 
     private suspend inline fun <reified T> call(method: String, path: String, body: Any? = null, idempotencyKey: String? = null): T =
         execute(method, path, body, idempotencyKey) { raw -> gson.fromJson(raw, T::class.java) }
+
+    private suspend inline fun <reified T : Any> marketRead(path: String, ttlMs: Long): T {
+        val target = connection
+        val cached = synchronized(this) {
+            marketReads[path]?.takeIf { it.expiry > System.nanoTime() && target == connection }?.value
+        }
+        if (cached is T) return cached
+        val value = call<T>("GET", path)
+        synchronized(this) {
+            if (target == connection) {
+                if (marketReads.size >= 64) marketReads.remove(marketReads.keys.first())
+                marketReads[path] = MarketRead(System.nanoTime() + ttlMs * 1_000_000L, value)
+            }
+        }
+        return value
+    }
 
     private suspend fun callUnit(method: String, path: String, body: Any?, idempotencyKey: String? = null) {
         execute(method, path, body, idempotencyKey) { }
@@ -189,4 +242,7 @@ data class OrderInput(
     val settlementCurrency: String? = null,
     val memo: String? = null,
     val expectedVersion: Int? = null,
+    /** Easy orders: the price / mid FX rate the user confirmed (server answers PRICE_CHANGED otherwise). */
+    val expectedPrice: String? = null,
+    val expectedFxRate: String? = null,
 )

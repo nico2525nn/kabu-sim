@@ -52,7 +52,7 @@ func New(svc *application.Service, cfg Config, logger *slog.Logger) *Server {
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.middleware(s.mux)
+	return s.middleware(compressReads(s.mux))
 }
 
 func (s *Server) routes() {
@@ -67,6 +67,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/auth/password", s.authed(s.handlePassword))
 
 	s.mux.HandleFunc("GET /api/v1/accounts", s.authed(s.handleAccounts))
+	s.mux.HandleFunc("GET /api/v1/portfolio/analytics", s.authed(s.handlePortfolioAnalytics))
 	s.mux.HandleFunc("POST /api/v1/accounts", s.authed(s.handleCreateAccount))
 	s.mux.HandleFunc("GET /api/v1/accounts/{id}", s.authed(s.handleAccount))
 	s.mux.HandleFunc("PATCH /api/v1/accounts/{id}", s.authed(s.handlePatchAccount))
@@ -528,6 +529,9 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		if ct := mime.TypeByExtension(filepath.Ext(full)); ct != "" {
 			w.Header().Set("Content-Type", ct)
 		}
+		if strings.HasPrefix(path, "assets/") && viteHashed(filepath.Base(path)) {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
 		http.ServeFile(w, r, full)
 		return
 	}
@@ -551,4 +555,19 @@ func atoiDefault(s string, def int) int {
 		return def
 	}
 	return n
+}
+
+// viteHashed reports whether name follows Vite's "[name]-[hash].ext" output,
+// where the hash is exactly 8 base64url characters (and may itself contain '-').
+func viteHashed(name string) bool {
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	if len(stem) < 10 || stem[len(stem)-9] != '-' {
+		return false
+	}
+	for _, c := range stem[len(stem)-8:] {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }

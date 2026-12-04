@@ -104,10 +104,10 @@ func (s *Store) transfer(ctx context.Context, in TransferInput, meta *IdemComman
 		if fromUser != in.UserID || toUser != in.UserID {
 			return ErrNotFound
 		}
-		if err := s.accrueMarginAccountAsOfTx(ctx, tx, in.FromAccountID, now); err != nil {
+		if _, err := s.accrueMarginAccountAsOfTx(ctx, tx, in.FromAccountID, now); err != nil {
 			return err
 		}
-		if err := s.accrueMarginAccountAsOfTx(ctx, tx, in.ToAccountID, now); err != nil {
+		if _, err := s.accrueMarginAccountAsOfTx(ctx, tx, in.ToAccountID, now); err != nil {
 			return err
 		}
 		fromBefore, _, err := s.EquityTx(ctx, tx, in.FromAccountID)

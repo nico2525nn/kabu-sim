@@ -32,11 +32,12 @@ export function AuthPage({ mode: page }: { mode: 'login' | 'register' }) {
 
   return (
     <div className="auth-page">
-      <div className="auth-mark">k</div>
-      <h1>kabu-sim</h1>
-      <p className="auth-sub">実株価で練習する仮想口座</p>
       <form className="card auth-card" onSubmit={submit}>
-        <h2>{page === 'login' ? 'ログイン' : 'はじめる'}</h2>
+        <div className="auth-brand"><span className="brand-mark" aria-hidden="true">k</span>kabu-sim</div>
+        <div>
+          <h1>{page === 'login' ? 'ログイン' : 'アカウントを作成'}</h1>
+          <p className="muted">実際の日米株価で売買を練習する仮想口座</p>
+        </div>
         <Field label="メールアドレス">
           <Input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
         </Field>
@@ -45,19 +46,19 @@ export function AuthPage({ mode: page }: { mode: 'login' | 'register' }) {
             onChange={(e) => setPassword(e.target.value)} required minLength={page === 'register' ? 10 : undefined} />
         </Field>
         {page === 'register' ? (
-          <>
+          <div className="form-grid two">
             <Field label="はじめのモード">
               <Segmented value={mode} onChange={setMode} options={[{ value: 'EASY', label: 'かんたん' }, { value: 'FULL', label: '本格' }]} />
             </Field>
             <Field label="初期資金（円）" hint="あとから追加できます">
               <Input inputMode="decimal" value={funds} onChange={(e) => setFunds(e.target.value)} required />
             </Field>
-          </>
+          </div>
         ) : null}
         {error ? <ErrorNote>{error}</ErrorNote> : null}
         <Button type="submit" disabled={busy}>{busy ? '処理中…' : page === 'login' ? 'ログイン' : '口座を作成'}</Button>
-        <p className="auth-note">
-          {page === 'login' ? <>アカウントがない場合は <Link to="/register">作成</Link></> : <>登録済みの場合は <Link to="/login">ログイン</Link></>}
+        <p className="muted">
+          {page === 'login' ? <>アカウントがない場合は <Link className="text-link" to="/register">作成</Link></> : <>登録済みの場合は <Link className="text-link" to="/login">ログイン</Link></>}
         </p>
         {page === 'register' ? <p className="fine-print">確認メールは送信しません。パスワード再設定・復旧コードはありません。</p> : null}
       </form>

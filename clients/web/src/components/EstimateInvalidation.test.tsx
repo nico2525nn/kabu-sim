@@ -54,7 +54,7 @@ it('old estimate must not remain executable after changing form side',async()=>{
  fireEvent.click(screen.getByRole('tab',{name:'売る'}))
  const review=screen.getByRole('button',{name:'確認へ'})
  if(!review.hasAttribute('disabled')) fireEvent.click(review)
- const confirm=screen.queryByRole('button',{name:'確定'})
+ const confirm=screen.queryByRole('button',{name:/注文を確定$/})
  if(confirm) fireEvent.click(confirm)
  await new Promise(r=>setTimeout(r,10))
  expect(send).not.toHaveBeenCalled()

@@ -61,7 +61,7 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 		status = trading.Active
 	}
 	var orders []storage.Order
-	var fills []storage.Fill
+	fills := make([]storage.Fill, 0)
 	ocoGroup := ""
 	if typ == "OCO" || dec(in.TakeProfitPrice).IsPositive() || dec(in.StopLossPrice).IsPositive() {
 		ocoGroup = storage.NewID("oco")
@@ -115,15 +115,6 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 			return err
 		}
 		if typ == "OCO" {
-			if ec.req.Product != rules.Cash && ec.req.Product != rules.Margin {
-				return storage.Err("VALIDATION", "invalid product", 400)
-			}
-			if ec.req.Effect != rules.Close {
-				return storage.Err("VALIDATION", "OCO applies to a closing order", 400)
-			}
-			if !dec(in.LimitPrice).IsPositive() || !dec(in.StopPrice).IsPositive() {
-				return storage.Err("VALIDATION", "OCO requires limitPrice and stopPrice", 400)
-			}
 			leader := s.newOrder(ec, status, "", "", "", expiry)
 			leader.OCOGroup, leader.ExitKind = ocoGroup, "TP"
 			leader.Type, leader.LimitPrice, leader.StopPrice = trading.Limit, dec(in.LimitPrice), decimal.Zero
@@ -131,9 +122,6 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 			sibling.OCOGroup, sibling.ExitKind = ocoGroup, "SL"
 			sibling.Type, sibling.StopPrice, sibling.LimitPrice = trading.Stop, dec(in.StopPrice), decimal.Zero
 			for _, o := range []*storage.Order{&leader, &sibling} {
-				if err := s.validateExitPrices(ec, o); err != nil {
-					return err
-				}
 				if err := s.Store.InsertOrderTx(ctx, tx, o); err != nil {
 					return err
 				}
@@ -175,9 +163,6 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 			if parent.TakeProfitPrice.IsPositive() {
 				tp := s.newExitOrder(ec, parent, "TP", trading.Limit, parent.TakeProfitPrice, decimal.Zero, expiry)
 				tp.OCOGroup = exitGroup
-				if err := s.validateExitPrices(ec, &tp); err != nil {
-					return err
-				}
 				if err := s.Store.InsertOrderTx(ctx, tx, &tp); err != nil {
 					return err
 				}
@@ -186,9 +171,6 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 			if parent.StopLossPrice.IsPositive() {
 				sl := s.newExitOrder(ec, parent, "SL", trading.Stop, decimal.Zero, parent.StopLossPrice, expiry)
 				sl.OCOGroup = exitGroup
-				if err := s.validateExitPrices(ec, &sl); err != nil {
-					return err
-				}
 				if err := s.Store.InsertOrderTx(ctx, tx, &sl); err != nil {
 					return err
 				}
@@ -213,9 +195,10 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 		s.notifyExecution(ctx, f)
 	}
 	for _, o := range orders {
-		s.PublishUser(userID, "order.updated", map[string]any{"orderId": o.ID, "status": o.Status, "accountId": o.AccountID})
+		if o.Status != trading.Filled {
+			s.PublishUser(userID, "order.updated", map[string]any{"orderId": o.ID, "status": o.Status, "accountId": o.AccountID})
+		}
 	}
-	s.PublishUser(userID, "account.updated", map[string]any{"accountId": ec.account.ID})
 	return view, orders, fills, nil
 }
 
@@ -228,11 +211,15 @@ func (s *Service) admitEstimateTx(ctx context.Context, tx *sql.Tx, ec *estimateC
 		if ec.marginPos == nil {
 			return storage.Err("POSITION_REQUIRED", "返済する建玉を指定してください", 409)
 		}
-		reserved, err := s.Store.ReservedPositionOtherTx(ctx, tx, ec.marginPos.ID, "")
+		p, err := s.marginPositionForCloseTx(ctx, tx, ec.marginPos.ID, ec.account.ID, ec.in.ID, req.Side)
 		if err != nil {
 			return err
 		}
-		if ec.marginPos.Quantity.Sub(reserved).LessThan(ec.estimate.Quantity) {
+		reserved, err := s.Store.ReservedPositionOtherTx(ctx, tx, p.ID, "")
+		if err != nil {
+			return err
+		}
+		if p.Quantity.Sub(reserved).LessThan(ec.estimate.Quantity) {
 			return storage.Err("INSUFFICIENT_POSITION", "返済可能な建玉が不足しています", 409)
 		}
 		return nil
@@ -305,26 +292,19 @@ func (s *Service) newExitOrder(ec estimateContext, parent storage.Order, kind st
 	return o
 }
 
-func (s *Service) validateExitPrices(ec estimateContext, o *storage.Order) error {
-	if o.Type == trading.Limit && !o.LimitPrice.IsPositive() {
-		return storage.Err("VALIDATION", "exit limit price is required", 400)
-	}
-	if o.Type == trading.Stop && !o.StopPrice.IsPositive() {
-		return storage.Err("VALIDATION", "exit stop price is required", 400)
-	}
-	ref := ec.quote.Price
-	if o.Side == trading.Sell {
-		if o.Type == trading.Limit && !o.LimitPrice.GreaterThan(ref) {
+func validateExitPrices(ref decimal.Decimal, side trading.Side, limit, stop decimal.Decimal) error {
+	if side == trading.Sell {
+		if limit.IsPositive() && !limit.GreaterThan(ref) {
 			return storage.Err("VALIDATION", "利益確定の売り指値は現在価格より上にしてください", 400)
 		}
-		if o.Type == trading.Stop && !o.StopPrice.LessThan(ref) {
+		if stop.IsPositive() && !stop.LessThan(ref) {
 			return storage.Err("VALIDATION", "損切りの売り逆指値は現在価格より下にしてください", 400)
 		}
 	} else {
-		if o.Type == trading.Limit && !o.LimitPrice.LessThan(ref) {
+		if limit.IsPositive() && !limit.LessThan(ref) {
 			return storage.Err("VALIDATION", "利益確定の買い指値は現在価格より下にしてください", 400)
 		}
-		if o.Type == trading.Stop && !o.StopPrice.GreaterThan(ref) {
+		if stop.IsPositive() && !stop.GreaterThan(ref) {
 			return storage.Err("VALIDATION", "損切りの買い逆指値は現在価格より上にしてください", 400)
 		}
 	}
@@ -391,10 +371,7 @@ func (s *Service) fillOrderTx(ctx context.Context, tx *sql.Tx, o *storage.Order,
 	}
 	now := s.now()
 	if o.ExpiresAt != nil && !o.ExpiresAt.After(now) {
-		prev := o.Status
-		o.Status = trading.Expired
-		_ = s.Store.UpdateOrderTx(ctx, tx, o, "EXPIRED", "validity elapsed")
-		_ = s.Store.ReleaseReservationsTx(ctx, tx, o.ID, string(prev))
+		// Maintenance owns the status transition, reservation release and notice.
 		return false, storage.Fill{}, nil
 	}
 	open, _, _, _ := s.Rules.SessionAt(o.Market, now)
@@ -443,12 +420,12 @@ func (s *Service) fullQuoteEligible(q storage.Quote, market rules.Market, now ti
 	if q.Stale || !q.Price.IsPositive() || q.PriceBasis != "TRADED" {
 		return false
 	}
-	open, _, _, _ := s.Rules.SessionAt(market, now)
-	if !open {
+	open, start, end, _ := s.Rules.SessionAt(market, now)
+	if !open || q.MarketTime.Before(start) || !q.MarketTime.Before(end) {
 		return false
 	}
 	age := now.Sub(q.MarketTime)
-	if age < -5*time.Minute || age > 30*time.Minute {
+	if age < -storage.MaxQuoteClockSkew || age > 30*time.Minute {
 		return false
 	}
 	return true
@@ -517,6 +494,7 @@ func (s *Service) executeFillTx(ctx context.Context, tx *sql.Tx, o *storage.Orde
 			variable = totalNative.Mul(fx)
 		}
 		variable = variable.Round(settle.Scale())
+		f.SettledAmount = variable.String()
 		cash, err := s.Store.CashTx(ctx, tx, o.AccountID, settle)
 		if err != nil {
 			return storage.Fill{}, err
@@ -546,6 +524,7 @@ func (s *Service) executeFillTx(ctx context.Context, tx *sql.Tx, o *storage.Orde
 			variable = proceeds.Mul(fx)
 		}
 		variable = variable.Round(settle.Scale())
+		f.SettledAmount = variable.String()
 		held, err := s.Store.HoldingQuantityTx(ctx, tx, o.AccountID, in.ID)
 		if err != nil {
 			return storage.Fill{}, err
@@ -612,9 +591,6 @@ func (s *Service) executeFillTx(ctx context.Context, tx *sql.Tx, o *storage.Orde
 		if err != nil {
 			return storage.Fill{}, err
 		}
-		if (p.Side == "LONG" && o.Side != trading.Sell) || (p.Side == "SHORT" && o.Side != trading.Buy) {
-			return storage.Fill{}, storage.Err("VALIDATION", "建玉と返済方向が一致しません", 400)
-		}
 		if p, err = s.Store.AccrueMarginPositionAsOfTx(ctx, tx, p.ID, now); err != nil {
 			return storage.Fill{}, err
 		}
@@ -664,6 +640,8 @@ func (s *Service) executeFillTx(ctx context.Context, tx *sql.Tx, o *storage.Orde
 			}
 		}
 		settledJPY = cashDelta
+		f.SettledAmount = cashDelta.String()
+		f.SettlementCurrency = money.JPY
 	default:
 		return storage.Fill{}, storage.Err("VALIDATION", "unsupported order combination", 400)
 	}
@@ -712,7 +690,7 @@ func (s *Service) executeFillTx(ctx context.Context, tx *sql.Tx, o *storage.Orde
 
 func (s *Service) positionForOrderTx(ctx context.Context, tx *sql.Tx, o *storage.Order) (storage.MarginPosition, error) {
 	if o.MarginPositionID != "" {
-		return s.Store.MarginPositionTx(ctx, tx, o.MarginPositionID)
+		return s.marginPositionForCloseTx(ctx, tx, o.MarginPositionID, o.AccountID, o.InstrumentID, o.Side)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM margin_positions WHERE account_id=? AND instrument_id=? AND status='OPEN' ORDER BY original_opened_at LIMIT 2`, o.AccountID, o.InstrumentID)
 	if err != nil {
@@ -727,11 +705,27 @@ func (s *Service) positionForOrderTx(ctx context.Context, tx *sql.Tx, o *storage
 		}
 		ids = append(ids, id)
 	}
+	err = rows.Err()
 	rows.Close()
-	if len(ids) != 1 {
-		return storage.MarginPosition{}, storage.Err("POSITION_REQUIRED", "返済する建玉を指定してください", 409)
+	if err != nil {
+		return storage.MarginPosition{}, err
 	}
-	return s.Store.MarginPositionTx(ctx, tx, ids[0])
+	if len(ids) != 1 {
+		return storage.MarginPosition{}, storage.Err("INSUFFICIENT_POSITION_AT_FILL", "返済可能な建玉が見つかりません", 409)
+	}
+	return s.marginPositionForCloseTx(ctx, tx, ids[0], o.AccountID, o.InstrumentID, o.Side)
+}
+
+func (s *Service) marginPositionForCloseTx(ctx context.Context, tx *sql.Tx, id, accountID, instrumentID string, side trading.Side) (storage.MarginPosition, error) {
+	p, err := s.Store.MarginPositionTx(ctx, tx, id)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return storage.MarginPosition{}, err
+	}
+	if errors.Is(err, storage.ErrNotFound) || p.AccountID != accountID || p.InstrumentID != instrumentID || p.Status != "OPEN" || !p.Quantity.IsPositive() ||
+		!(p.Side == "LONG" && side == trading.Sell || p.Side == "SHORT" && side == trading.Buy) {
+		return storage.MarginPosition{}, storage.Err("INSUFFICIENT_POSITION_AT_FILL", "指定された建玉は返済できません", 409)
+	}
+	return p, nil
 }
 
 func (s *Service) activateChildrenTx(ctx context.Context, tx *sql.Tx, parent *storage.Order) error {
@@ -811,7 +805,6 @@ func (s *Service) EvaluateQuote(ctx context.Context, instrumentID string, q stor
 		}
 	}
 	open, _, _, _ := s.Rules.SessionAt(orders[0].Market, s.now())
-	var fills []storage.Fill
 	for _, o := range singles {
 		if !open {
 			continue
@@ -828,6 +821,8 @@ func (s *Service) EvaluateQuote(ctx context.Context, instrumentID string, q stor
 				continue
 			}
 		}
+		var fill storage.Fill
+		var rejected *storage.Order
 		err := s.Store.Tx(ctx, func(tx *sql.Tx) error {
 			fresh, err := s.Store.OrderTx(ctx, tx, o.ID)
 			if err != nil {
@@ -847,18 +842,24 @@ func (s *Service) EvaluateQuote(ctx context.Context, instrumentID string, q stor
 					if uerr := s.Store.UpdateOrderTx(ctx, tx, &fresh, "REJECTED", ae.Message); uerr != nil {
 						return uerr
 					}
-					_ = s.Store.ReleaseReservationsTx(ctx, tx, fresh.ID, string(prev))
-					return nil
+					rejected = &fresh
+					return s.Store.ReleaseReservationsTx(ctx, tx, fresh.ID, string(prev))
 				}
 				return err
 			}
 			if filled {
-				fills = append(fills, f)
+				fill = f
 			}
 			return nil
 		})
 		if err != nil {
 			return err
+		}
+		if fill.ID != "" {
+			s.notifyExecution(ctx, fill)
+		}
+		if rejected != nil {
+			s.publishObservedOrder(ctx, *rejected)
 		}
 	}
 	for group := range groups {
@@ -868,19 +869,20 @@ func (s *Service) EvaluateQuote(ctx context.Context, instrumentID string, q stor
 				forced = leg + ":" + why
 			}
 		}
+		var fill storage.Fill
 		err := s.Store.Tx(ctx, func(tx *sql.Tx) error {
 			filled, f, err := s.evaluateOCOGroupTx(ctx, tx, group, q, "OBSERVATION", forced)
 			if err == nil && filled {
-				fills = append(fills, f)
+				fill = f
 			}
 			return err
 		})
 		if err != nil {
 			return err
 		}
-	}
-	for _, f := range fills {
-		s.notifyExecution(ctx, f)
+		if fill.ID != "" {
+			s.notifyExecution(ctx, fill)
+		}
 	}
 	return s.evaluateAlerts(ctx, instrumentID, q)
 }
@@ -978,10 +980,6 @@ func (s *Service) evaluateOCOGroupTx(ctx context.Context, tx *sql.Tx, group stri
 		return false, storage.Fill{}, nil
 	}
 	if o.ExpiresAt != nil && !o.ExpiresAt.After(s.now()) {
-		prev := o.Status
-		o.Status = trading.Expired
-		_ = s.Store.UpdateOrderTx(ctx, tx, o, "EXPIRED", "validity elapsed")
-		_ = s.Store.ReleaseReservationsTx(ctx, tx, o.ID, string(prev))
 		return false, storage.Fill{}, nil
 	}
 	var filled bool
@@ -1042,6 +1040,20 @@ func (s *Service) resolveOCOBeforeTx(ctx context.Context, orders []storage.Order
 	if tp == nil || sl == nil {
 		return "", ""
 	}
+	now := s.now()
+	if !s.fullQuoteEligible(q, tp.Market, now) {
+		return "", ""
+	}
+	_, start, _, _ := s.Rules.SessionAt(tp.Market, now)
+	for _, leg := range []*storage.Order{tp, sl} {
+		if leg.AcceptedAt.After(start) {
+			start = leg.AcceptedAt
+		}
+		if leg.ActivatedAt != nil && leg.ActivatedAt.After(start) {
+			start = *leg.ActivatedAt
+		}
+	}
+	prev, prevAt, prevErr := s.Store.PreviousTradedObservation(ctx, tp.InstrumentID, start, q.MarketTime, q.ReceivedAt)
 	tpCurrent := trading.TakeProfitTriggered(tp.Side, tp.LimitPrice, q.Price)
 	slCurrent := trading.StopTriggered(sl.Side, sl.StopPrice, q.Price)
 	both := tpCurrent && slCurrent
@@ -1049,8 +1061,7 @@ func (s *Service) resolveOCOBeforeTx(ctx context.Context, orders []storage.Order
 		// Both legs can be reached between two observations even though the
 		// latest snapshot shows only one. Use the previous observation to
 		// detect that interval; the finer-data policy then decides.
-		if prev, prevTime, err := s.Store.PreviousObservation(ctx, tp.InstrumentID); err == nil && prev.IsPositive() {
-			_ = prevTime
+		if prevErr == nil && prev.IsPositive() {
 			high, low := q.Price, q.Price
 			if prev.GreaterThan(high) {
 				high = prev
@@ -1068,7 +1079,10 @@ func (s *Service) resolveOCOBeforeTx(ctx context.Context, orders []storage.Order
 	if !both {
 		return "", ""
 	}
-	leg, why := s.resolveOCOWithFinerData(ctx, *tp, *sl, q)
+	if prevErr != nil {
+		return "SL", "OCO_PREVIOUS_OBSERVATION_UNAVAILABLE_STOP"
+	}
+	leg, why := s.resolveOCOWithFinerData(ctx, *tp, *sl, prevAt, q)
 	if leg == "" {
 		return "SL", why
 	}
@@ -1078,19 +1092,7 @@ func (s *Service) resolveOCOBeforeTx(ctx context.Context, orders []storage.Order
 // resolveOCOWithFinerData asks the provider for one-minute bars between the
 // previous observation and this observation. It is a deliberate history
 // completion policy, not a claim that the real intra-bar order is known.
-func (s *Service) resolveOCOWithFinerData(ctx context.Context, tp, sl storage.Order, q storage.Quote) (string, string) {
-	prevPrice, prevTime, err := s.Store.PreviousObservation(ctx, tp.InstrumentID)
-	if err != nil {
-		return "", "OCO_PREVIOUS_OBSERVATION_UNAVAILABLE_STOP"
-	}
-	_ = prevPrice
-	prevAt, err := time.Parse(time.RFC3339Nano, prevTime)
-	if err != nil {
-		prevAt, err = time.Parse(time.RFC3339, prevTime)
-	}
-	if err != nil {
-		return "", "OCO_PREVIOUS_OBSERVATION_UNAVAILABLE_STOP"
-	}
+func (s *Service) resolveOCOWithFinerData(ctx context.Context, tp, sl storage.Order, startAt time.Time, q storage.Quote) (string, string) {
 	in, err := s.Store.Instrument(ctx, tp.InstrumentID)
 	if err != nil || s.Collector == nil {
 		return "", "OCO_FINER_DATA_UNAVAILABLE_STOP"
@@ -1099,17 +1101,12 @@ func (s *Service) resolveOCOWithFinerData(ctx context.Context, tp, sl storage.Or
 	if err != nil || len(resp.Bars) == 0 {
 		return "", "OCO_FINER_DATA_UNAVAILABLE_STOP"
 	}
-	startAt := prevAt
-	activeAt := tp.AcceptedAt
-	if tp.ActivatedAt != nil {
-		activeAt = *tp.ActivatedAt
-	}
-	if activeAt.After(startAt) {
-		startAt = activeAt
-	}
 	for _, b := range resp.Bars {
 		t, err := time.Parse(time.RFC3339, b.Time)
-		if err != nil || t.Before(startAt) || t.After(q.MarketTime) {
+		// Keep every bar that overlaps [startAt, q.MarketTime]. Observations a
+		// few seconds apart sit inside one bar, so requiring whole bars would
+		// leave nothing to decide with and always fall back to the stop.
+		if err != nil || !t.Add(time.Minute).After(startAt) || t.After(q.MarketTime) {
 			continue
 		}
 		hi, lo := dec(b.High), dec(b.Low)
@@ -1147,9 +1144,8 @@ func (s *Service) evaluateAlerts(ctx context.Context, instrumentID string, q sto
 		if err := s.Store.TriggerAlert(ctx, a.ID, q.Price.String()); err != nil {
 			return err
 		}
-		s.Store.CreateNotificationDedup(ctx, a.UserID, "PRICE_ALERT", "価格アラート", fmt.Sprintf("%s が %s に到達しました", a.Symbol, q.Price.String()),
+		s.Store.CreateNotificationDedup(ctx, a.UserID, "PRICE_ALERT", "価格アラート", fmt.Sprintf("%s（%s）が %s に到達しました", s.instrumentLabel(ctx, instrumentID, a.Symbol), a.Symbol, displayPrice(q.Price, q.Currency)),
 			map[string]any{"instrumentId": instrumentID, "price": q.Price.String(), "alertId": a.ID}, "alert:"+a.ID)
-		s.PublishUser(a.UserID, "notification", map[string]any{"kind": "PRICE_ALERT", "instrumentId": instrumentID})
 	}
 	return nil
 }
@@ -1202,11 +1198,11 @@ func (s *Service) CancelOrder(ctx context.Context, userID, orderID string) (stor
 	return o, nil
 }
 
-func (s *Service) Orders(ctx context.Context, userID, accountID string, statuses []string) ([]storage.Order, error) {
+func (s *Service) Orders(ctx context.Context, userID, accountID string, statuses []string, limit int, beforeID string) ([]storage.Order, string, error) {
 	if _, err := s.Store.AccountOwned(ctx, userID, accountID); err != nil {
-		return nil, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)
+		return nil, "", storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)
 	}
-	return s.Store.ListOrders(ctx, accountID, statuses, 200)
+	return s.Store.ListOrdersPage(ctx, accountID, statuses, limit, beforeID)
 }
 
 func (s *Service) Order(ctx context.Context, userID, orderID string) (storage.Order, []storage.Fill, error) {
@@ -1370,6 +1366,9 @@ func (s *Service) sellRemainder(ctx context.Context, userID, accountID, instrume
 		if err != nil {
 			return storage.Err("QUOTE_UNAVAILABLE", "価格を取得できません。再試行してください。", 503)
 		}
+		if txQuote.MarketTime.After(s.now().Add(storage.MaxQuoteClockSkew)) {
+			return storage.Err("QUOTE_UNAVAILABLE", "価格時刻が不正です。価格を更新してください。", 503)
+		}
 		if !txQuote.Price.Equal(quote.Price) {
 			return storage.Err("PRICE_CHANGED", "価格が変わりました。再確認してください", 409)
 		}
@@ -1398,8 +1397,16 @@ func (s *Service) sellRemainder(ctx context.Context, userID, accountID, instrume
 		return o, f, nil
 	}
 	s.notifyExecution(ctx, f)
-	s.PublishUser(userID, "account.updated", map[string]any{"accountId": accountID})
 	return o, f, nil
+}
+
+func (s *Service) publishObservedOrder(ctx context.Context, o storage.Order) string {
+	var userID string
+	if err := s.Store.DB.QueryRowContext(ctx, `SELECT user_id FROM accounts WHERE id=?`, o.AccountID).Scan(&userID); err != nil {
+		return ""
+	}
+	s.PublishUser(userID, "order.updated", map[string]any{"orderId": o.ID, "status": string(o.Status), "accountId": o.AccountID})
+	return userID
 }
 
 func (s *Service) notifyExecution(ctx context.Context, f storage.Fill) {
@@ -1407,18 +1414,15 @@ func (s *Service) notifyExecution(ctx context.Context, f storage.Fill) {
 	if err != nil {
 		return
 	}
-	userID := ""
-	_ = s.Store.Tx(ctx, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `SELECT user_id FROM accounts WHERE id=?`, o.AccountID).Scan(&userID)
-	})
+	userID := s.publishObservedOrder(ctx, o)
 	if userID == "" {
 		return
 	}
-	title := "約定"
-	body := fmt.Sprintf("%s %s %s @ %s", o.Symbol, o.Side, f.Quantity.String(), f.Price.String())
+	name := s.instrumentLabel(ctx, o.InstrumentID, o.Symbol)
+	title := name + " " + tradeVerb(o) + "が約定しました"
+	body := fmt.Sprintf("%s %s @ %s", o.Symbol, displayQuantity(f.Quantity), displayPrice(f.Price, f.Currency))
 	s.Store.CreateNotificationDedup(ctx, userID, "EXECUTION", title, body, map[string]any{"orderId": o.ID, "accountId": o.AccountID,
 		"fillId": f.ID}, "fill:"+f.ID)
-	s.PublishUser(userID, "notification", map[string]any{"kind": "EXECUTION", "orderId": o.ID})
 }
 
 func (s *Service) estimateForDisplay(ctx context.Context, userID string, in OrderInput) (OrderEstimate, error) {

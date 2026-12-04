@@ -91,6 +91,7 @@ type Fill struct {
 	SettlementCurrency money.Currency  `json:"settlementCurrency"`
 	SettledAmountJPY   decimal.Decimal `json:"-"`
 	SettledAmountJPYS  string          `json:"settledAmountJpy"`
+	SettledAmount      string          `json:"settledAmount,omitempty"`
 	PriceBasis         string          `json:"priceBasis"`
 	QuoteTime          time.Time       `json:"quoteTime"`
 	MarketTime         time.Time       `json:"marketTime"`
@@ -269,11 +270,41 @@ func splitComma(s string) []string {
 }
 
 func (s *Store) ListOrders(ctx context.Context, accountID string, statuses []string, limit int) ([]Order, error) {
+	return s.listOrders(ctx, accountID, statuses, limit, "")
+}
+
+func (s *Store) ListOrdersPage(ctx context.Context, accountID string, statuses []string, limit int, beforeID string) ([]Order, string, error) {
+	if limit < 1 || limit > 499 {
+		limit = 100
+	}
+	rows, err := s.listOrders(ctx, accountID, statuses, limit+1, beforeID)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(rows) > limit {
+		return rows[:limit], rows[limit-1].ID, nil
+	}
+	return rows, "", nil
+}
+
+func (s *Store) listOrders(ctx context.Context, accountID string, statuses []string, limit int, beforeID string) ([]Order, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	args := []any{accountID}
 	where := `account_id=?`
+	if beforeID != "" {
+		var createdAt string
+		err := s.DB.QueryRowContext(ctx, `SELECT created_at FROM orders WHERE account_id=? AND id=?`, accountID, beforeID).Scan(&createdAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, Err("VALIDATION", "この口座の注文一覧を最初から開いてください", 400)
+		}
+		if err != nil {
+			return nil, err
+		}
+		where += ` AND (created_at,id)<(?,?)`
+		args = append(args, createdAt, beforeID)
+	}
 	if len(statuses) > 0 {
 		where += ` AND status IN (`
 		for i, st := range statuses {
@@ -286,7 +317,7 @@ func (s *Store) ListOrders(ctx context.Context, accountID string, statuses []str
 		where += `)`
 	}
 	args = append(args, limit)
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+orderCols+` FROM orders WHERE `+where+` ORDER BY created_at DESC LIMIT ?`, args...)
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+orderCols+` FROM orders WHERE `+where+` ORDER BY created_at DESC,id DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -444,10 +475,10 @@ func (s *Store) InsertFillTx(ctx context.Context, tx *sql.Tx, f *Fill) error {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO fills(id,order_id,account_id,instrument_id,symbol,side,product,effect,quantity,price,currency,fx_rate,
-		fee_native,fee_jpy,sec_fee_native,settlement_currency,settled_amount_jpy,price_basis,quote_time,market_time,determination,margin_position_id,operation_seq,filled_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		fee_native,fee_jpy,sec_fee_native,settlement_currency,settled_amount_jpy,settled_amount,price_basis,quote_time,market_time,determination,margin_position_id,operation_seq,filled_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		f.ID, f.OrderID, f.AccountID, f.InstrumentID, f.Symbol, f.Side, f.Product, f.Effect, f.Quantity.String(), f.Price.String(), f.Currency,
-		f.FXRate.String(), f.FeeNative.String(), f.FeeJPY.String(), f.SECFeeNative.String(), f.SettlementCurrency, f.SettledAmountJPY.String(),
+		f.FXRate.String(), f.FeeNative.String(), f.FeeJPY.String(), f.SECFeeNative.String(), f.SettlementCurrency, f.SettledAmountJPY.String(), f.SettledAmount,
 		f.PriceBasis, fmtTime(f.QuoteTime), fmtTime(f.MarketTime), f.Determination, f.MarginPositionID, seq, fmtTime(f.FilledAt))
 	return err
 }
@@ -464,7 +495,7 @@ func (s *Store) Fills(ctx context.Context, accountID, orderID string, limit int)
 	}
 	args = append(args, limit)
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,order_id,account_id,instrument_id,symbol,side,product,effect,quantity,price,currency,fx_rate,
-		fee_native,fee_jpy,sec_fee_native,settlement_currency,settled_amount_jpy,price_basis,quote_time,market_time,determination,filled_at,COALESCE(margin_position_id,'')
+		fee_native,fee_jpy,sec_fee_native,settlement_currency,settled_amount_jpy,settled_amount,price_basis,quote_time,market_time,determination,filled_at,COALESCE(margin_position_id,'')
 		FROM fills WHERE `+where+` ORDER BY filled_at DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -475,7 +506,7 @@ func (s *Store) Fills(ctx context.Context, accountID, orderID string, limit int)
 		var f Fill
 		var qty, price, fx, fee, feey, sec, settled, qt, mt, at string
 		if err := rows.Scan(&f.ID, &f.OrderID, &f.AccountID, &f.InstrumentID, &f.Symbol, &f.Side, &f.Product, &f.Effect, &qty, &price, &f.Currency, &fx,
-			&fee, &feey, &sec, &f.SettlementCurrency, &settled, &f.PriceBasis, &qt, &mt, &f.Determination, &at, &f.MarginPositionID); err != nil {
+			&fee, &feey, &sec, &f.SettlementCurrency, &settled, &f.SettledAmount, &f.PriceBasis, &qt, &mt, &f.Determination, &at, &f.MarginPositionID); err != nil {
 			return nil, err
 		}
 		f.Quantity, f.Price, f.FXRate, f.FeeNative, f.FeeJPY, f.SECFeeNative, f.SettledAmountJPY = dec(qty), dec(price), dec(fx), dec(fee), dec(feey), dec(sec), dec(settled)

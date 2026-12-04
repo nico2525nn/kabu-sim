@@ -16,7 +16,7 @@ import (
 
 func quoteFrame(t *testing.T, e *testEnv, price string) string {
 	t.Helper()
-	return fmt.Sprintf(`{"type":"quote","symbol":"7203.T","receivedAt":%q,"data":{"id":"7203.T","price":%s,"time":%d}}`,
+	return fmt.Sprintf(`{"type":"quote","symbol":"7203.T","receivedAt":%q,"data":{"id":"7203.T","price":%s,"time":%d,"currency":"JPY"}}`,
 		e.now.Format(time.RFC3339Nano), price, e.now.UnixMilli())
 }
 

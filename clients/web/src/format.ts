@@ -1,4 +1,4 @@
-import type { Currency, Density, Mode, OrderType, Quote, Side } from './types'
+import type { Currency, Density, Fill, Mode, OrderInput, OrderType, Quote, Side } from './types'
 
 export function mergeStreamQuote(stored: Quote | null | undefined, event: Quote): Quote {
   if (!stored) return event
@@ -18,8 +18,10 @@ export function formatMoney(value: string | number | null | undefined, currency:
   if (value === null || value === undefined || value === '') return '—'
   const n = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(n)) return '—'
-  const sign = opts.signed && n > 0 ? '+' : ''
-  return `${sign}${currency === 'JPY' ? '¥' : '$'}${currency === 'JPY' ? jpy.format(n) : usd.format(n)}`
+  // "-¥3,125", not "¥-3,125": the sign leads the currency symbol.
+  const sign = n < 0 ? '-' : opts.signed && n > 0 ? '+' : ''
+  const abs = Math.abs(n)
+  return `${sign}${currency === 'JPY' ? '¥' : '$'}${currency === 'JPY' ? jpy.format(abs) : usd.format(abs)}`
 }
 
 export function formatNumber(value: string | number | null | undefined, digits = 2): string {
@@ -42,6 +44,32 @@ export function formatQuantity(value: string | number | null | undefined): strin
   const n = Number(raw)
   if (!Number.isFinite(n)) return raw
   return new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 6 }).format(n)
+}
+
+export function formatPrice(value: string | number | null | undefined, currency: Currency, maximumDigits?: number): string {
+  const formatted = maximumDigits === undefined ? formatQuantity(value) : formatNumber(value, maximumDigits)
+  if (formatted === '—') return formatted
+  if (currency === 'JPY') return `¥${formatted}`
+  const [dollars, fraction = ''] = formatted.split('.')
+  return `$${dollars}.${fraction.padEnd(2, '0')}`
+}
+
+export function orderIntentLabel(product: string, side: Side, effect: string): string {
+  if (product !== 'MARGIN') return side === 'SELL' ? '現物売却' : '現物買付'
+  if (effect === 'CLOSE') return side === 'BUY' ? '買い返済' : '売り返済'
+  return side === 'SELL' ? '売建' : '買建'
+}
+
+export function formatFillAmount(fill: Fill): { label: string; value: string } {
+  if (fill.product === 'MARGIN') {
+    return { label: fill.effect === 'CLOSE' ? '精算額' : '約定代金（円換算）', value: formatMoney(fill.settledAmountJpy, 'JPY') }
+  }
+  const label = fill.side === 'SELL' ? '受取額' : '支払額'
+  if (fill.settledAmount !== undefined) return { label, value: formatPrice(fill.settledAmount, fill.settlementCurrency) }
+  return {
+    label: fill.settlementCurrency === 'USD' ? `${label}（円換算）` : label,
+    value: formatMoney(fill.settledAmountJpy, 'JPY'),
+  }
 }
 
 export function formatPercent(value: string | number | null | undefined): string {
@@ -125,6 +153,27 @@ export function tifLabel(tif: string | null | undefined): string {
   return map[tif ?? ''] ?? (tif || '—')
 }
 
+export function storedOrderDetails(input: OrderInput): Array<[string, string]> {
+  const currency = input.instrumentId.startsWith('US:') ? '$' : '¥'
+  const type = input.type === 'easy' ? 'かんたん' : orderTypeLabel(input.type ?? 'MARKET')
+  const trade = input.product === 'MARGIN' ? `信用${effectLabel(input.effect)}` : '現物'
+  const rows: Array<[string, string]> = [
+    ['売買', `${sideLabel(input.side)} · ${trade} · ${type}`],
+    input.amountJpy ? ['金額', `¥${formatQuantity(input.amountJpy)}`]
+      : ['数量', input.sellAll ? '全株' : `${formatQuantity(input.quantity)}株`],
+    ['決済', input.settlementCurrency ?? 'JPY'],
+  ]
+  if (input.marginPositionId) rows.push(['返済建玉', input.marginPositionId])
+  for (const [label, price] of [
+    ['指値', input.limitPrice], ['逆指値', input.stopPrice], ['利益確定', input.takeProfitPrice], ['損切り', input.stopLossPrice],
+  ] as const) {
+    if (price) rows.push([label, currency + formatQuantity(price)])
+  }
+  if (input.type !== 'easy') rows.push(['期間', tifLabel(input.tif ?? 'DAY')])
+  if (input.validUntil) rows.push(['期限', formatDateTime(input.validUntil)])
+  return rows
+}
+
 export function priceBasisLabel(basis: string): string {
   const map: Record<string, string> = {
     TRADED: '売買価格', SPLIT_ADJUSTED: '分割調整', TOTAL_RETURN_ADJUSTED: '配当込調整', UNKNOWN: '基準不明',
@@ -161,4 +210,14 @@ export function ledgerKindLabel(kind: string): string {
     FEE: '手数料', TAX: '税', DIVIDEND: '配当', INTEREST: '利息', FX_CONVERSION: '両替', TRANSFER_IN: '移行受入', TRANSFER_OUT: '移行出庫',
   }
   return map[kind] ?? kind
+}
+
+const exchangeNames: Record<string, string> = {
+  NMS: 'NASDAQ', NGM: 'NASDAQ', NCM: 'NASDAQ', NASDAQ: 'NASDAQ', NYQ: 'NYSE', NYSE: 'NYSE',
+  ASE: 'NYSE American', AMEX: 'NYSE American', NYSEAMERICAN: 'NYSE American', PCX: 'NYSE Arca', BTS: 'Cboe BZX',
+}
+/** Exchange shown to people: NASDAQ instead of the provider code NMS. */
+export function exchangeLabel(code: string | null | undefined): string {
+  if (!code) return ''
+  return exchangeNames[code.toUpperCase()] ?? code
 }

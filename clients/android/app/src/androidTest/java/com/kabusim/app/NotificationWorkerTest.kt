@@ -85,14 +85,20 @@ class NotificationWorkerTest {
         return manager.activeNotifications.map { it.id.toString() }
     }
 
+    private suspend fun awaitPosted(vararg ids: String) {
+        val expected = ids.map { it.hashCode().toString() }
+        kotlinx.coroutines.withTimeout(6_000) {
+            while (!activeIds().containsAll(expected)) delay(20)
+        }
+    }
+
     @Test fun workerFollowsPagesAndPostsWithDurableDedupe() {
         server.enqueue(MockResponse().setBody(page("ntf_1", next = "2026-11-30T00:00:00Z", nextId = "ntf_1")))
         server.enqueue(MockResponse().setBody(page("ntf_2")))
         val first = runBlocking { TestListenableWorkerBuilder<NotificationWorker>(context).build().doWork() }
         assertTrue(first is ListenableWorker.Result.Success)
         assertEquals(2, server.requestCount)
-        assertTrue(activeIds().contains("ntf_1".hashCode().toString()))
-        assertTrue(activeIds().contains("ntf_2".hashCode().toString()))
+        runBlocking { awaitPosted("ntf_1", "ntf_2") }
 
         // A later worker run sees the same unread payload but the persisted
         // per-notification watermark suppresses duplicate OS posts.
@@ -136,14 +142,15 @@ class NotificationWorkerTest {
         server.enqueue(MockResponse().setBody(page("ntf_retry")))
         val second = runBlocking { TestListenableWorkerBuilder<NotificationWorker>(context).build().doWork() }
         assertTrue(second is ListenableWorker.Result.Success)
-        assertTrue(activeIds().contains("ntf_retry".hashCode().toString()))
+        runBlocking { awaitPosted("ntf_retry") }
     }
 
     @Test fun delayed401FromPreviousSessionCannotClearNewLogin() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"code":"UNAUTHENTICATED","message":"old"}}""")
             .setBodyDelay(700, TimeUnit.MILLISECONDS))
         val work = async(Dispatchers.IO) { TestListenableWorkerBuilder<NotificationWorker>(context).build().doWork() }
-        delay(120)
+        val request = kotlinx.coroutines.withContext(Dispatchers.IO) { server.takeRequest(3, TimeUnit.SECONDS) }
+        assertEquals("Bearer user-a-token", request?.getHeader("Authorization"))
         store.save("user-b-token", "b@example.com")
         AppGraph.api.token = "user-b-token"
         val result = work.await()
@@ -155,9 +162,7 @@ class NotificationWorkerTest {
         assertTrue(next is ListenableWorker.Result.Success)
         // NotificationManager publishes through the system service; await its
         // observable result rather than assuming notify() is synchronously visible.
-        kotlinx.coroutines.withTimeout(2_000) {
-            while (!activeIds().contains("ntf_b_after_401".hashCode().toString())) delay(20)
-        }
+        awaitPosted("ntf_b_after_401")
     }
 
     @Test fun thousandAndOneUnreadResumesCursorWithoutStarvation() = runBlocking {

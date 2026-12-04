@@ -31,7 +31,7 @@ func (s *Service) CreateAlert(ctx context.Context, userID, instrumentID, conditi
 		if hit {
 			_ = s.Store.TriggerAlert(ctx, a.ID, q.Price.String())
 			s.Store.CreateNotificationDedup(ctx, userID, "PRICE_ALERT", "価格アラート",
-				a.Symbol+" が "+q.Price.String()+" に到達しました", map[string]any{"instrumentId": instrumentID, "alertId": a.ID}, "alert:"+a.ID)
+				s.instrumentLabel(ctx, instrumentID, a.Symbol)+"（"+a.Symbol+"）が "+displayPrice(q.Price, q.Currency)+" に到達しました", map[string]any{"instrumentId": instrumentID, "alertId": a.ID}, "alert:"+a.ID)
 		}
 	}
 	return a, nil
@@ -45,8 +45,12 @@ func (s *Service) Settings(ctx context.Context, userID string) (storage.Settings
 	return s.Store.Settings(ctx, userID)
 }
 
-func (s *Service) UpdateSettings(ctx context.Context, userID, density string, notifications map[string]any, daily bool, timezone string) (storage.Settings, error) {
-	return s.Store.UpdateSettings(ctx, userID, density, notifications, daily, timezone)
+func (s *Service) UpdateSettings(ctx context.Context, userID string, patch storage.SettingsPatch) (storage.Settings, error) {
+	settings, err := s.Store.UpdateSettings(ctx, userID, patch)
+	if err == nil {
+		s.PublishUser(userID, "settings.updated", nil)
+	}
+	return settings, err
 }
 
 func (s *Service) Notifications(ctx context.Context, userID string, unread bool) ([]storage.Notification, error) {
@@ -81,13 +85,23 @@ func (s *Service) SaveChartPrefs(ctx context.Context, userID, accountID, instrum
 	return prefs, nil
 }
 
-func (s *Service) Journal(ctx context.Context, userID, accountID string) ([]map[string]any, error) {
-	return s.Store.Journal(ctx, userID, accountID, 100)
+func (s *Service) Journal(ctx context.Context, userID, accountID, orderID, instrumentID string) ([]map[string]any, error) {
+	return s.Store.Journal(ctx, userID, accountID, orderID, instrumentID, 100)
 }
 
 func (s *Service) AddJournal(ctx context.Context, userID, accountID, instrumentID, orderID, body string) (map[string]any, error) {
 	if _, err := s.Store.AccountOwned(ctx, userID, accountID); err != nil {
 		return nil, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)
+	}
+	if orderID != "" {
+		order, err := s.Store.OrderOwned(ctx, userID, orderID)
+		if err != nil || order.AccountID != accountID {
+			return nil, storage.Err("ORDER_NOT_FOUND", "口座の注文が見つかりません", 404)
+		}
+		if instrumentID != "" && order.InstrumentID != instrumentID {
+			return nil, storage.Err("VALIDATION", "注文の銘柄が一致しません", 400)
+		}
+		instrumentID = order.InstrumentID
 	}
 	return s.Store.AddJournalNote(ctx, userID, accountID, instrumentID, orderID, body)
 }
@@ -107,6 +121,9 @@ func (s *Service) ConvertQuote(ctx context.Context, from, to money.Currency, amo
 	if !from.Valid() || !to.Valid() || from == to || !amount.IsPositive() {
 		return ConversionQuote{}, storage.Err("VALIDATION", "通貨と金額を確認してください", 400)
 	}
+	if !amount.Equal(amount.Round(from.Scale())) {
+		return ConversionQuote{}, storage.Err("VALIDATION", "通貨の小数桁を確認してください", 400)
+	}
 	fx, fxTime, err := s.Store.LatestFX(ctx)
 	if err != nil {
 		return ConversionQuote{}, err
@@ -122,6 +139,9 @@ func (s *Service) ConvertQuote(ctx context.Context, from, to money.Currency, amo
 		spread = amount.Mul(fx.Sub(rate)).Round(0)
 	} else {
 		return ConversionQuote{}, storage.Err("VALIDATION", "unsupported conversion pair", 400)
+	}
+	if !converted.IsPositive() {
+		return ConversionQuote{}, storage.Err("VALIDATION", "受取額が通貨の最小単位を下回ります", 400)
 	}
 	return ConversionQuote{FromCurrency: string(from), ToCurrency: string(to), FromAmount: amount.StringFixed(from.Scale()),
 		ToAmount: converted.StringFixed(to.Scale()), Rate: rate.StringFixed(8), FXMid: fx.StringFixed(4), SpreadJPY: spread.StringFixed(0),

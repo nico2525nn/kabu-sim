@@ -1,5 +1,10 @@
 package com.kabusim.app.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.toShape
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,7 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.kabusim.app.AppGraph
 import com.kabusim.app.data.SessionStore
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AuthScreen(vm: AppViewModel, state: AppUiState) {
     var register by remember { mutableStateOf(false) }
@@ -51,8 +56,8 @@ fun AuthScreen(vm: AppViewModel, state: AppUiState) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primary) {
-            Text("k", Modifier.padding(horizontal = Spacing.xl, vertical = Spacing.sm), color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.headlineMedium)
+        Surface(shape = MaterialShapes.Cookie9Sided.toShape(), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(88.dp)) {
+            Box(contentAlignment = Alignment.Center) { Text("k", color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.displaySmallEmphasized) }
         }
         Text("kabu-sim", Modifier.padding(top = Spacing.md), style = MaterialTheme.typography.displaySmall)
         Text("実株価で練習する仮想口座", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -68,15 +73,7 @@ fun AuthScreen(vm: AppViewModel, state: AppUiState) {
                 OutlinedTextField(password, { password = it }, label = { Text("パスワード") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                 if (register) {
                     Text("はじめのモード", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        listOf("EASY" to "かんたん", "FULL" to "本格").forEachIndexed { index, option ->
-                            SegmentedButton(
-                                selected = mode == option.first,
-                                onClick = { mode = option.first },
-                                shape = SegmentedButtonDefaults.itemShape(index, 2),
-                            ) { Text(option.second) }
-                        }
-                    }
+                    SingleChoiceSegments(mode, listOf("EASY" to "かんたん", "FULL" to "本格")) { mode = it }
                     OutlinedTextField(funds, { funds = it }, label = { Text("初期資金（円）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
                 if (state.error != null) ErrorBox(state.error)

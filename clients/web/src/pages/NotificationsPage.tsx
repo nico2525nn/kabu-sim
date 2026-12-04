@@ -3,7 +3,9 @@ import { Link } from 'react-router-dom'
 import { notifications as notificationsApi } from '../api'
 import { formatDateTime } from '../format'
 import { useApp } from '../state'
-import { Button, Card, Chips, Empty, ErrorNote } from '../components/ui'
+import { Button, Empty, ErrorNote, PageHeader, Segmented } from '../components/ui'
+import { Button as FButton } from '@fluentui/react-components'
+import { CheckmarkCircleRegular } from '@fluentui/react-icons'
 
 const kindLabel: Record<string, string> = {
   EXECUTION: '約定', ORDER_EXPIRED: '失効', PRICE_ALERT: '価格', MARGIN_CALL: '追証',
@@ -18,17 +20,26 @@ export function NotificationsPage() {
   const [busy, setBusy] = useState(false)
   const [older, setOlder] = useState<typeof notifications>([])
   const [hasMore, setHasMore] = useState(true)
-  useEffect(() => { void refreshNotifications() }, [refreshNotifications])
   useEffect(() => { setOlder([]); setHasMore(true) }, [filter])
 
   const markAll = async () => {
     setBusy(true); setError(null)
-    try { await notificationsApi.read([]); await refreshNotifications(); showToast('既読にしました') }
+    try {
+      await notificationsApi.read([])
+      const readAt = new Date().toISOString()
+      setOlder((current) => current.map((item) => item.readAt ? item : { ...item, readAt }))
+      await refreshNotifications()
+      showToast('既読にしました')
+    }
     catch (err) { setError(err instanceof Error ? err.message : '更新できません') }
     finally { setBusy(false) }
   }
   const mark = async (id: string) => {
-    try { await notificationsApi.read([id]); await refreshNotifications() } catch { /* GET remains authoritative */ }
+    try {
+      await notificationsApi.read([id])
+      setOlder((current) => current.map((item) => item.id === id ? { ...item, readAt: new Date().toISOString() } : item))
+      await refreshNotifications()
+    } catch (err) { setError(err instanceof Error ? err.message : '既読にできませんでした') }
   }
   const all = [...notifications, ...older.filter((o) => !notifications.some((n) => n.id === o.id))]
   const list = all.filter((n) => filter === 'all' || !n.readAt)
@@ -48,30 +59,28 @@ export function NotificationsPage() {
 
   return (
     <div className="page notifications-page">
-      <header className="page-head">
-        <div><p className="eyebrow">通知</p><h1>通知</h1></div>
-        <div className="head-actions">
-          <Chips value={filter} onChange={setFilter} options={[{ value: 'all', label: 'すべて' }, { value: 'unread', label: '未読' }]} />
-          <Button variant="ghost" onClick={() => void markAll()} disabled={busy}>既読</Button>
-        </div>
-      </header>
+      <PageHeader title="通知" meta={<span>未読 {all.filter((n) => !n.readAt).length}件</span>}
+        actions={<FButton appearance="subtle" icon={<CheckmarkCircleRegular />} onClick={() => void markAll()} disabled={busy}>すべて既読</FButton>} />
       {error ? <ErrorNote>{error}</ErrorNote> : null}
-      {list.length ? list.map((n) => {
-        const orderId = typeof n.data.orderId === 'string' ? n.data.orderId : null
-        const instrumentId = typeof n.data.instrumentId === 'string' ? n.data.instrumentId : null
-        const accountId = typeof n.data.accountId === 'string' ? n.data.accountId : null
-        const target = orderId ? `/orders/${encodeURIComponent(orderId)}` : instrumentId ? `/instruments/${encodeURIComponent(instrumentId)}` : accountId ? `/accounts/${encodeURIComponent(accountId)}` : null
-        const body = (
-          <div className={`notification-row ${n.readAt ? '' : 'unread'}`}>
-            <div className="notice-kind">{kindLabel[n.kind] ?? n.kind}</div>
-            <div className="notice-main"><strong>{n.title}</strong><span>{n.body}</span></div>
-            <span className="muted">{formatDateTime(n.createdAt)}</span>
-          </div>
-        )
-        return target ? <Link key={n.id} to={target} onClick={() => void mark(n.id)} className="card notification-link">{body}</Link>
-          : <Card key={n.id} className="notification-link" onClick={() => void mark(n.id)}>{body}</Card>
-      }) : <Card><Empty>通知はありません</Empty></Card>}
-      {list.length && hasMore ? <Button variant="ghost" onClick={() => void loadMore()} disabled={busy}>さらに読み込む</Button> : null}
+      <section className="card section flush" aria-label="通知一覧">
+        <div className="order-filters">
+          <Segmented value={filter} onChange={setFilter} options={[{ value: 'all', label: 'すべて' }, { value: 'unread', label: '未読' }]} />
+        </div>
+        {list.length ? <div className="list">{list.map((n) => {
+          const orderId = typeof n.data.orderId === 'string' ? n.data.orderId : null
+          const instrumentId = typeof n.data.instrumentId === 'string' ? n.data.instrumentId : null
+          const accountId = typeof n.data.accountId === 'string' ? n.data.accountId : null
+          const target = orderId ? `/orders/${encodeURIComponent(orderId)}` : instrumentId ? `/instruments/${encodeURIComponent(instrumentId)}` : accountId ? `/accounts/${encodeURIComponent(accountId)}` : null
+          const body = <>
+            <span className={`badge ${n.readAt ? '' : 'brand'}`}>{kindLabel[n.kind] ?? n.kind}</span>
+            <span className="notice-main"><strong>{n.title}</strong><span>{n.body}</span></span>
+            <time dateTime={n.createdAt}>{formatDateTime(n.createdAt)}</time>
+          </>
+          return target ? <Link key={n.id} to={target} onClick={() => void mark(n.id)} className={`notification-row ${n.readAt ? '' : 'unread'}`}>{body}</Link>
+            : <button type="button" key={n.id} className={`notification-row ${n.readAt ? '' : 'unread'}`} onClick={() => void mark(n.id)}>{body}</button>
+        })}</div> : <Empty>{filter === 'unread' ? '未読の通知はありません' : '通知はありません'}</Empty>}
+        {list.length && hasMore ? <div className="pager"><Button variant="secondary" onClick={() => void loadMore()} disabled={busy}>さらに読み込む</Button></div> : null}
+      </section>
     </div>
   )
 }

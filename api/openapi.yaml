@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: kabu-sim API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     Server-authoritative paper trading API. Amounts are decimal strings; timestamps
     are UTC RFC3339; market-local business dates are separate fields. Web uses an
@@ -106,6 +106,56 @@ paths:
                 initialFunds: {type: string, default: "2000000"}
                 currency: {type: string, enum: [JPY, USD], default: JPY}
       responses: {"201": {description: account}}
+  /portfolio/analytics:
+    get:
+      summary: Cross-account valuation history, asset allocation and fill activity
+      description: Days use Tokyo time. Past valuations are recorded observations. A missing day has no valuation point. The last point is the current estimate when an account exists.
+      parameters:
+        - name: range
+          in: query
+          schema: {type: string, enum: [1m, 3m, 1y], default: 1m}
+      responses:
+        "200":
+          description: Signed JPY values and the number of executed buys and sells
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asOf, history, activity, allocation]
+                properties:
+                  asOf: {type: string, format: date-time}
+                  lastCompleteDay: {type: string, format: date}
+                  history:
+                    type: array
+                    items:
+                      type: object
+                      required: [date, totalAssetsJpy, fundingJpy, investmentPnlJpy, quality]
+                      properties:
+                        date: {type: string, format: date}
+                        totalAssetsJpy: {type: string}
+                        fundingJpy: {type: string}
+                        investmentPnlJpy: {type: string}
+                        quality: {type: string, enum: [MARKET, ESTIMATE]}
+                  activity:
+                    type: array
+                    items:
+                      type: object
+                      required: [date, buyFills, sellFills]
+                      properties:
+                        date: {type: string, format: date}
+                        buyFills: {type: integer, minimum: 0}
+                        sellFills: {type: integer, minimum: 0}
+                  allocation:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, label, valueJpy]
+                      properties:
+                        id: {type: string, enum: [cash, spot, margin]}
+                        label: {type: string}
+                        valueJpy: {type: string}
+        "400": {description: invalid range}
+        "401": {description: sign-in required}
   /accounts/{id}:
     get:
       summary: Account valuation, holdings, margin, performance, ledger
@@ -307,7 +357,9 @@ paths:
       parameters:
         - {name: accountId, in: query, required: true, schema: {type: string}}
         - {name: status, in: query, schema: {type: string, example: PENDING,ACTIVE}}
-      responses: {"200": {description: orders}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 200}}
+        - {name: beforeId, in: query, schema: {type: string}, description: nextCursor from the preceding page for this account}
+      responses: {"200": {description: Orders and nextCursor (empty when there are no further results)}}
   /orders/{id}:
     get:
       summary: Order and fills
@@ -371,12 +423,16 @@ paths:
       summary: Display density, notification preferences, daily summary, timezone
       responses: {"200": {description: settings}}
     patch:
-      summary: Update display density independently of trading mode
+      summary: Update supplied settings and merge notification keys
       requestBody: {content: {application/json: {schema: {type: object, properties: {density: {type: string, enum: [BEGINNER, DETAIL]}, notifications: {type: object}, dailySummary: {type: boolean}, timezone: {type: string}}}}}}
       responses: {"200": {description: settings}}
   /journal:
     get:
       summary: Order/instrument notes
+      parameters:
+        - {name: accountId, in: query, schema: {type: string}}
+        - {name: orderId, in: query, schema: {type: string}}
+        - {name: instrumentId, in: query, schema: {type: string}}
       responses: {"200": {description: notes}}
     post:
       summary: Add an optional journal note
@@ -385,6 +441,15 @@ paths:
   /events:
     get:
       summary: SSE stream of quotes, orders, account changes and notifications
+      parameters:
+        - name: mode
+          in: query
+          description: Portfolio sends only account changes, notifications and valuation invalidations. Quote sends one instrument. Omit for the original stream.
+          schema: {type: string, enum: [portfolio, quote]}
+        - name: instrument
+          in: query
+          description: Instrument ID required in quote mode.
+          schema: {type: string}
       responses:
         "200":
           description: text/event-stream; notifications remain GET-authoritative
@@ -421,6 +486,8 @@ components:
         memo: {type: string, maxLength: 140}
         validUntil: {type: string, format: date-time}
         expectedVersion: {type: integer}
+        expectedPrice: {type: string, description: easy only; confirmed price. A different current price returns 409 PRICE_CHANGED}
+        expectedFxRate: {type: string, description: easy US only; the fxRate of the confirmed estimate. A different rate returns 409 PRICE_CHANGED}
     TransferInput:
       type: object
       required: [fromAccountId, toAccountId]

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -127,9 +128,14 @@ func (s *Store) CreateNotificationDedup(ctx context.Context, userID, kind, title
 	if n.Data == nil {
 		n.Data = map[string]any{}
 	}
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO notifications(id,user_id,kind,title,body,data_json,dedupe_key,created_at) VALUES(?,?,?,?,?,?,?,?)
+	result, err := s.DB.ExecContext(ctx, `INSERT INTO notifications(id,user_id,kind,title,body,data_json,dedupe_key,created_at) VALUES(?,?,?,?,?,?,?,?)
 		ON CONFLICT(user_id, dedupe_key) WHERE dedupe_key<>'' DO NOTHING`,
 		n.ID, userID, kind, title, body, mustJSON(n.Data), dedupeKey, fmtTime(n.CreatedAt))
+	if err == nil && s.NotificationChanged != nil {
+		if changed, _ := result.RowsAffected(); changed > 0 {
+			s.NotificationChanged(userID, kind)
+		}
+	}
 	return n, err
 }
 
@@ -181,16 +187,34 @@ func (s *Store) NotificationsPage(ctx context.Context, userID string, before tim
 
 func (s *Store) MarkNotificationsRead(ctx context.Context, userID string, ids []string) error {
 	now := fmtTime(s.now())
-	if len(ids) == 0 {
-		_, err := s.DB.ExecContext(ctx, `UPDATE notifications SET read_at=? WHERE user_id=? AND read_at IS NULL`, now, userID)
-		return err
-	}
-	for _, id := range ids {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE notifications SET read_at=? WHERE id=? AND user_id=?`, now, id, userID); err != nil {
+	var changed int64
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		query := `UPDATE notifications SET read_at=? WHERE user_id=? AND read_at IS NULL`
+		if len(ids) == 0 {
+			res, err := tx.ExecContext(ctx, query, now, userID)
+			if err != nil {
+				return err
+			}
+			changed, err = res.RowsAffected()
 			return err
 		}
+		for _, id := range ids {
+			res, err := tx.ExecContext(ctx, query+` AND id=?`, now, userID, id)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			changed += n
+		}
+		return nil
+	})
+	if err == nil && changed > 0 && s.NotificationChanged != nil {
+		s.NotificationChanged(userID, "")
 	}
-	return nil
+	return err
 }
 
 func (s *Store) UserIDsHoldingInstrument(ctx context.Context, instrumentID string) ([]string, error) {
@@ -240,7 +264,7 @@ func (s *Store) AddJournalNote(ctx context.Context, userID, accountID, instrumen
 	return map[string]any{"id": id, "accountId": accountID, "instrumentId": instrumentID, "orderId": orderID, "body": body, "createdAt": now}, err
 }
 
-func (s *Store) Journal(ctx context.Context, userID, accountID string, limit int) ([]map[string]any, error) {
+func (s *Store) Journal(ctx context.Context, userID, accountID, orderID, instrumentID string, limit int) ([]map[string]any, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -249,6 +273,14 @@ func (s *Store) Journal(ctx context.Context, userID, accountID string, limit int
 	if accountID != "" {
 		where += ` AND account_id=?`
 		args = append(args, accountID)
+	}
+	if orderID != "" {
+		where += ` AND order_id=?`
+		args = append(args, orderID)
+	}
+	if instrumentID != "" {
+		where += ` AND instrument_id=?`
+		args = append(args, instrumentID)
 	}
 	args = append(args, limit)
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,account_id,instrument_id,order_id,body,created_at FROM journal_notes WHERE `+where+` ORDER BY created_at DESC LIMIT ?`, args...)
@@ -265,4 +297,39 @@ func (s *Store) Journal(ctx context.Context, userID, accountID string, limit int
 		out = append(out, map[string]any{"id": id, "accountId": aid, "instrumentId": iid, "orderId": oid, "body": body, "createdAt": at})
 	}
 	return out, rows.Err()
+}
+
+// LegacyNotice is a stored notification whose text predates the current
+// wording (see application.RewriteLegacyNotices).
+type LegacyNotice struct {
+	ID   string
+	Kind string
+	Data map[string]any
+}
+
+// LegacyExecutionNotices returns execution notices still titled with the
+// bare "約定" of earlier builds.
+func (s *Store) LegacyExecutionNotices(ctx context.Context, limit int) ([]LegacyNotice, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,kind,data_json FROM notifications WHERE kind='EXECUTION' AND title='約定' LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LegacyNotice
+	for rows.Next() {
+		var n LegacyNotice
+		var raw string
+		if err := rows.Scan(&n.ID, &n.Kind, &raw); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(raw), &n.Data)
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// RewordNotice replaces a notice's title and body (text only).
+func (s *Store) RewordNotice(ctx context.Context, id, title, body string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE notifications SET title=?,body=? WHERE id=?`, title, body, id)
+	return err
 }

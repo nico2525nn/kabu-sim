@@ -186,14 +186,32 @@ def _auth(token: str | None) -> None:
         raise HTTPException(status_code=401, detail="invalid internal token")
 
 
+JP_EXCHANGES = {"JPX", "TYO", "OSA"}
+# Yahoo exchange codes for the supported US primary/common-stock venues.
+# OTC/PNK and non-US venues are intentionally absent.
+US_EXCHANGES = {"NYQ", "NMS", "NGM", "NCM", "ASE", "AMEX", "PCX", "BTS", "NYSE", "NASDAQ", "NYSEAMERICAN"}
+
+
 def _market(symbol: str, exchange: str | None = None) -> str:
-    if symbol.endswith(".T"):
-        return "JP"
+    """Resolve only the product markets JP/US (plus FX transport).
+
+    Explicit provider exchange metadata wins over a symbol suffix. Unknown
+    venues return "" so callers never relabel Toronto/other listings as US.
+    """
     if symbol in ("USDJPY=X", "JPY=X"):
         return "FX"
-    if exchange in ("JPX", "TYO", "OSA"):
+    ex = (exchange or "").strip().upper()
+    if ex in JP_EXCHANGES:
         return "JP"
-    return "US"
+    if ex in US_EXCHANGES:
+        return "US"
+    if ex:
+        return ""
+    if symbol.endswith(".T"):
+        return "JP"
+    if symbol.endswith("=X"):
+        return "FX"
+    return ""
 
 
 def _local_symbol(symbol: str) -> str:
@@ -349,6 +367,8 @@ async def search(
     x_internal_token: str | None = Header(default=None),
 ):
     _auth(x_internal_token)
+    if market not in (None, "JP", "US"):
+        raise HTTPException(status_code=400, detail="market must be JP or US")
     key = f"search:{market}:{q.lower()}"
     if cached := cache.get(key):
         return {"results": cached, "errors": []}
@@ -358,11 +378,11 @@ async def search(
         out = []
         for item in quotes:
             symbol = item.get("symbol")
-            qtype = item.get("quoteType") or ""
-            if not symbol or qtype not in ("EQUITY", "ETF"):
+            qtype = (item.get("quoteType") or "").upper()
+            if not symbol or qtype != "EQUITY":
                 continue
             mk = _market(symbol, item.get("exchange"))
-            if mk == "FX" or (market and mk != market):
+            if mk not in ("JP", "US") or (market and mk != market):
                 continue
             out.append({
                 "symbol": symbol,
@@ -603,14 +623,14 @@ async def rankings(
         quotes = result.get("quotes", []) if isinstance(result, dict) else []
         items = []
         for q0 in quotes:
-            qtype = q0.get("quoteType") or ""
-            if qtype not in ("EQUITY", "ETF"):
+            qtype = (q0.get("quoteType") or "").upper()
+            if qtype != "EQUITY":
                 continue
             sym = q0.get("symbol") or ""
             if not sym:
                 continue
             mk = _market(sym, q0.get("exchange"))
-            if mk not in ("JP", "US"):
+            if mk != market:
                 continue
             items.append({
                 "symbol": sym, "market": mk,

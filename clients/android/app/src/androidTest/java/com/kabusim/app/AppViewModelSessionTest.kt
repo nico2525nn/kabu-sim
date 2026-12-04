@@ -3,6 +3,9 @@ package com.kabusim.app
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import com.kabusim.app.data.ApiClient
 import com.kabusim.app.data.SessionStore
 import com.kabusim.app.ui.AppViewModel
@@ -24,6 +27,7 @@ class AppViewModelSessionTest {
     private lateinit var context: Context
     private lateinit var server: MockWebServer
     private lateinit var vm: AppViewModel
+    private val viewModels = ViewModelStore()
     private val logins = AtomicInteger()
     private val accounts = AtomicInteger()
 
@@ -41,10 +45,11 @@ class AppViewModelSessionTest {
                         MockResponse().setBody("""{"user":{"id":"$email","email":"$email"},"token":"$token","session":{}}""")
                     }
                     path.contains("/accounts") -> {
-                        val n = accounts.incrementAndGet()
-                        val id = if (n == 1) "A" else "B"
+                        val isA = request.getHeader("Authorization") == "Bearer token-a"
+                        if (isA) accounts.incrementAndGet()
+                        val id = if (isA) "A" else "B"
                         val response = MockResponse().setBody("""{"accounts":[{"id":"$id","name":"$id","mode":"EASY","version":1}]}""")
-                        if (n == 1) response.setBodyDelay(1200, TimeUnit.MILLISECONDS)
+                        if (isA) response.setBodyDelay(1200, TimeUnit.MILLISECONDS)
                         response
                     }
                     path.contains("/notifications") -> MockResponse().setBody("""{"notifications":[]}""")
@@ -62,11 +67,14 @@ class AppViewModelSessionTest {
         store.setBaseUrl(server.url("/api/v1").toString().trimEnd('/'))
         AppGraph.api.baseUrl = store.baseUrl()
         AppGraph.api.token = null
-        vm = AppViewModel(ApplicationProvider.getApplicationContext())
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val factory = ViewModelProvider.AndroidViewModelFactory.getInstance(ApplicationProvider.getApplicationContext())
+            vm = ViewModelProvider.create(viewModels, factory)[AppViewModel::class]
+        }
     }
 
     @After fun tearDown() {
-        vm.logout()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { viewModels.clear() }
         SessionStore(context).clear()
         AppGraph.api.token = null
         server.shutdown()
@@ -83,7 +91,7 @@ class AppViewModelSessionTest {
 
     @Test fun oldAccountRefreshCannotOverwriteNextLogin() {
         vm.login("a@test.invalid", "pw")
-        waitFor { vm.state.value.email == "a@test.invalid" && vm.state.value.accounts.any { it.id == "A" } }
+        waitFor { vm.state.value.email == "a@test.invalid" && accounts.get() > 0 }
         vm.logout()
         waitFor { !vm.state.value.loggedIn }
         vm.login("b@test.invalid", "pw")

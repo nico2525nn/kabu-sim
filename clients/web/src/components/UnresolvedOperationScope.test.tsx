@@ -50,7 +50,7 @@ it('cancelled order confirmation is a draft, never an executable unresolved comm
   render(<OrderTicket {...props}/>)
   await waitFor(() => expect(screen.getByRole('button',{name:'確認へ'})).toBeEnabled())
   fireEvent.click(screen.getByRole('button',{name:'確認へ'}))
-  await screen.findByRole('button',{name:'確定'})
+  await screen.findByRole('button',{name:/注文を確定$/})
   // User closes review without ever choosing 確定. Simulate reload/new page.
   cleanup()
   expect(send).not.toHaveBeenCalled()
@@ -60,4 +60,21 @@ it('cancelled order confirmation is a draft, never an executable unresolved comm
   await new Promise(r => setTimeout(r, 10))
   // Actual: recovery sends the command although no original POST ever happened.
   expect(send).not.toHaveBeenCalled()
+})
+
+it('separates unresolved orders that differ only in executable price', async () => {
+  const base = { accountId: 'acc1', instrumentId: 'JP:7203', side: 'BUY', product: 'CASH', quantity: '100', type: 'LIMIT' }
+  const first = beginOperation('order', 'acc1', { ...base, limitPrice: '1200.1' })
+  beginOperation('order', 'acc1', { ...base, limitPrice: '1200.2' })
+  const send = vi.spyOn(api.orders, 'place').mockResolvedValue({ orders: [{ id: 'accepted' }] } as never)
+  render(<UnresolvedOperations accountId="acc1" onDone={() => {}} />)
+  expect(screen.getByText(/¥1,200\.2/)).toBeInTheDocument()
+  const row = screen.getByText(/¥1,200\.1/).closest('.row-line')!
+  fireEvent.click(row.querySelector('button')!)
+  expect(send).not.toHaveBeenCalled()
+  const dialog = screen.getByRole('dialog', { name: '未確認の注文' })
+  expect(dialog).toHaveTextContent('¥1,200.1')
+  expect(dialog).not.toHaveTextContent('¥1,200.2')
+  fireEvent.click(screen.getByRole('button', { name: '同じ注文を再送' }))
+  await waitFor(() => expect(send).toHaveBeenCalledWith(first.payload, first.key))
 })

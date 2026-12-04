@@ -47,6 +47,26 @@ func (s *Service) Capabilities(ctx context.Context) Capabilities {
 		ChartRanges: []string{"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "max"}, Provider: cap}
 }
 
+var supportedExchanges = map[rules.Market]map[string]bool{
+	rules.JP: map[string]bool{"JPX": true, "TYO": true, "OSA": true},
+	rules.US: map[string]bool{"NYQ": true, "NMS": true, "NGM": true, "NCM": true, "ASE": true, "AMEX": true,
+		"PCX": true, "BTS": true, "NYSE": true, "NASDAQ": true, "NYSEAMERICAN": true},
+}
+
+// supportedListing is the product boundary: JP/US common stock only. Foreign
+// listings and ETFs are excluded from new search/ranking instruments, while
+// existing instruments and their history remain untouched.
+func supportedListing(market rules.Market, exchange, quoteType string) bool {
+	if !market.Valid() || !strings.EqualFold(quoteType, "EQUITY") {
+		return false
+	}
+	return supportedExchanges[market][strings.ToUpper(strings.TrimSpace(exchange))]
+}
+
+func listingCurrency(market rules.Market, currency string) bool {
+	return (market == rules.JP && currency == "JPY") || (market == rules.US && currency == "USD")
+}
+
 func marketID(market rules.Market, symbol string) string {
 	local := strings.TrimSuffix(symbol, ".T")
 	if market == rules.JP {
@@ -61,20 +81,13 @@ func (s *Service) upsertProviderInstrument(ctx context.Context, pi marketprovide
 	}
 	mk := rules.Market(pi.Market)
 	if !mk.Valid() {
-		mk = rules.JP
-		if !strings.HasSuffix(pi.Symbol, ".T") {
-			mk = rules.US
-		}
+		return storage.Instrument{}, errors.New("unsupported provider market")
+	}
+	if !supportedListing(mk, pi.Exchange, pi.QuoteType) || !listingCurrency(mk, pi.Currency) {
+		return storage.Instrument{}, errors.New("unsupported listing")
 	}
 	local := strings.TrimSuffix(pi.Symbol, ".T")
 	ccy := money.Currency(pi.Currency)
-	if !ccy.Valid() {
-		if mk == rules.JP {
-			ccy = money.JPY
-		} else {
-			ccy = money.USD
-		}
-	}
 	lot := decimal.NewFromInt(1)
 	if mk == rules.JP {
 		lot = decimal.NewFromInt(100)
@@ -88,7 +101,7 @@ func (s *Service) upsertProviderInstrument(ctx context.Context, pi marketprovide
 }
 
 func (s *Service) Search(ctx context.Context, userID, query string, market rules.Market) ([]storage.Instrument, string, error) {
-	query = strings.TrimSpace(query)
+	query = strings.TrimSpace(storage.NormalizeWidth(query))
 	if len(query) < 1 {
 		return []storage.Instrument{}, "", nil
 	}
@@ -97,7 +110,6 @@ func (s *Service) Search(ctx context.Context, userID, query string, market rules
 		return nil, "", err
 	}
 	if len(local) >= 8 || s.Collector == nil {
-		sort.SliceStable(local, func(i, j int) bool { return local[i].Name < local[j].Name })
 		return local, "", nil
 	}
 	results, perr := s.Collector.Search(ctx, query, market)
@@ -124,14 +136,17 @@ func (s *Service) Search(ctx context.Context, userID, query string, market rules
 	score := func(in storage.Instrument) int {
 		sym := strings.ToLower(in.LocalSymbol)
 		name := strings.ToLower(in.Name)
+		alias := strings.ToLower(in.NameEN)
 		switch {
 		case sym == q:
 			return 1000
+		case name == q || alias == q:
+			return 900
 		case strings.HasPrefix(sym, q):
 			return 850
-		case strings.HasPrefix(name, q):
+		case strings.HasPrefix(name, q) || strings.HasPrefix(alias, q):
 			return 700
-		case strings.Contains(name, q):
+		case strings.Contains(name, q) || strings.Contains(alias, q):
 			return 500
 		case strings.Contains(strings.ToLower(in.ProviderSymbol), q):
 			return 400
@@ -140,6 +155,9 @@ func (s *Service) Search(ctx context.Context, userID, query string, market rules
 		}
 	}
 	sort.SliceStable(local, func(i, j int) bool {
+		if local[i].Active != local[j].Active {
+			return local[i].Active
+		}
 		si, sj := score(local[i]), score(local[j])
 		if si != sj {
 			return si > sj
@@ -192,14 +210,22 @@ func (s *Service) RefreshQuote(ctx context.Context, instrumentID string) (storag
 	if err != nil {
 		return storage.Quote{}, storage.Err("PROVIDER_UNAVAILABLE", "価格を取得できませんでした", 503)
 	}
-	if err := s.ingestQuoteResponse(ctx, resp, true); err != nil {
-		return storage.Quote{}, err
+	// A provider-level HTTP success may contain only per-symbol errors.
+	// Keep the cached quote available to readers, but fail this refresh.
+	for _, pq := range resp.Quotes {
+		if pq.Symbol != in.ProviderSymbol || pq.Currency != string(in.Currency) || (pq.Market != "" && pq.Market != string(in.Market)) {
+			continue
+		}
+		mt, _ := time.Parse(time.RFC3339Nano, pq.MarketTime)
+		if marketprovider.ValidateQuote(pq) != nil || mt.After(s.now().Add(storage.MaxQuoteClockSkew)) {
+			continue
+		}
+		if err := s.ingestQuoteResponse(ctx, resp, true); err != nil {
+			return storage.Quote{}, err
+		}
+		return s.Store.Quote(ctx, instrumentID)
 	}
-	q, err := s.Store.Quote(ctx, instrumentID)
-	if err != nil {
-		return storage.Quote{}, storage.Err("QUOTE_UNAVAILABLE", "価格を取得できませんでした", 503)
-	}
-	return q, nil
+	return storage.Quote{}, storage.Err("QUOTE_UNAVAILABLE", "価格を取得できませんでした", 503)
 }
 
 // ingestQuoteResponse validates all quotes, stores observations, then invokes
@@ -225,7 +251,7 @@ func (s *Service) ingestQuoteResponse(ctx context.Context, resp marketprovider.Q
 				if accepted {
 					_ = s.Store.RecordLatency(ctx, id, pq.Source, "poll", marketTime, s.now(), s.now())
 					s.PublishPublic("quote", map[string]any{"instrumentId": id, "price": pq.Price, "currency": "JPY",
-						"marketTime": pq.MarketTime, "source": pq.Source, "priceBasis": "TRADED", "marketState": "OPEN", "stale": false})
+						"marketTime": pq.MarketTime, "source": pq.Source, "priceBasis": "TRADED", "marketState": "OPEN", "stale": storage.FXQuoteStale(s.now(), marketTime)})
 				}
 			}
 			continue
@@ -238,6 +264,9 @@ func (s *Service) ingestQuoteResponse(ctx context.Context, resp marketprovider.Q
 		}
 		if err != nil {
 			return err
+		}
+		if pq.Currency != string(in.Currency) || (pq.Market != "" && pq.Market != string(in.Market)) {
+			continue
 		}
 		id = in.ID
 		ccy = in.Currency
@@ -365,7 +394,7 @@ func (s *Service) Bars(ctx context.Context, instrumentID, interval, rng string, 
 			_ = json.Unmarshal(data, &resp)
 			return BarsResult{InstrumentID: instrumentID, Interval: interval, Range: rng, Adjusted: adjusted, PriceBasis: basis,
 				Currency: resp.Currency, Provider: resp.Provider, FetchedAt: fetched, Bars: resp.Bars, Stale: true,
-				Warning: "取得元に接続できないため、保存済みの古い系列を表示しています。"}, nil
+				Warning: "保存済みのチャートを表示中"}, nil
 		}
 		return BarsResult{}, storage.Err("PROVIDER_UNAVAILABLE", "チャートを取得できませんでした", 503)
 	}
@@ -374,17 +403,14 @@ func (s *Service) Bars(ctx context.Context, instrumentID, interval, rng string, 
 		if ok {
 			var resp marketprovider.BarsResponse
 			_ = json.Unmarshal(data, &resp)
-			warn := "取得元エラーのため、保存済み系列を表示しています。"
-			if err != nil {
-				warn += " " + err.Error()
-			}
 			return BarsResult{InstrumentID: instrumentID, Interval: interval, Range: rng, Adjusted: adjusted, PriceBasis: basis,
-				Currency: resp.Currency, Provider: resp.Provider, FetchedAt: fetched, Bars: resp.Bars, Stale: true, Warning: warn}, nil
+				Currency: resp.Currency, Provider: resp.Provider, FetchedAt: fetched, Bars: resp.Bars, Stale: true,
+				Warning: "保存済みのチャートを表示中"}, nil
 		}
 		if err != nil {
 			return BarsResult{}, storage.Err("PROVIDER_UNAVAILABLE", "チャートを取得できませんでした", 503)
 		}
-		return BarsResult{}, storage.Err("PROVIDER_NO_DATA", fmt.Sprintf("チャートデータなし: %s", firstProviderError(raw.Errors)), 503)
+		return BarsResult{}, storage.Err("PROVIDER_NO_DATA", "チャートデータがありません", 503)
 	}
 	valid, verr := marketprovider.ValidateBars(raw)
 	if verr != nil {
@@ -401,13 +427,6 @@ func (s *Service) Bars(ctx context.Context, instrumentID, interval, rng string, 
 	}
 	return BarsResult{InstrumentID: instrumentID, Interval: interval, Range: rng, Adjusted: adjusted, PriceBasis: valid.PriceBasis,
 		Currency: valid.Currency, Provider: valid.Provider, FetchedAt: s.now(), Bars: valid.Bars, Quarantined: valid.Quarantined}, nil
-}
-
-func firstProviderError(errs []marketprovider.ProviderError) string {
-	if len(errs) == 0 {
-		return ""
-	}
-	return errs[0].Message
 }
 
 func (s *Service) Company(ctx context.Context, instrumentID string) (map[string]any, error) {
@@ -533,9 +552,10 @@ func (s *Service) Rankings(ctx context.Context, market rules.Market, preset, sor
 		return RankingResult{}, storage.Err("PROVIDER_UNAVAILABLE", "ランキングを取得できませんでした", 503)
 	}
 	// Persist broad instrument metadata from the ranking universe.
-	converted := raw
-	converted.Items = nil
 	for _, it := range raw.Items {
+		if it.Market != string(market) {
+			continue
+		}
 		pi := marketprovider.ProviderInstrument{Symbol: it.Symbol, Market: string(market), Exchange: it.Exchange, Name: it.Name,
 			Currency: it.Currency, QuoteType: it.QuoteType, Provider: raw.Provider}
 		_, _ = s.upsertProviderInstrument(ctx, pi)
@@ -548,13 +568,28 @@ func (s *Service) Rankings(ctx context.Context, market rules.Market, preset, sor
 func (s *Service) rankingResult(ctx context.Context, raw marketprovider.RankingResponse, fetched time.Time, stale bool, warning string) RankingResult {
 	out := RankingResult{Market: raw.Market, Preset: raw.Preset, Universe: raw.Universe, Provider: raw.Provider, FetchedAt: raw.FetchedAt,
 		AsOf: raw.AsOf, Total: raw.Total, Stale: stale, Warning: warning, Items: []map[string]any{}}
+	ids := make([]string, 0, len(raw.Items))
+	for _, it := range raw.Items {
+		ids = append(ids, marketID(rules.Market(it.Market), it.Symbol))
+	}
+	// Show the stored (Japanese, for JP listings) name instead of the
+	// provider's English one.
+	known, _ := s.Store.InstrumentsByIDs(ctx, ids)
 	for _, it := range raw.Items {
 		mk := rules.Market(it.Market)
+		if it.Market != raw.Market || !supportedListing(mk, it.Exchange, it.QuoteType) || !listingCurrency(mk, it.Currency) {
+			continue
+		}
 		id := marketID(mk, it.Symbol)
+		name, segment, sector := it.Name, "", ""
+		if in, ok := known[id]; ok && in.Name != "" {
+			name, segment, sector = in.Name, in.Segment, in.Sector
+		}
 		out.Items = append(out.Items, map[string]any{
-			"instrumentId": id, "symbol": strings.TrimSuffix(it.Symbol, ".T"), "market": it.Market, "name": it.Name,
+			"instrumentId": id, "symbol": strings.TrimSuffix(it.Symbol, ".T"), "market": it.Market, "name": name,
 			"exchange": it.Exchange, "currency": it.Currency, "quoteType": it.QuoteType, "price": it.Price,
 			"changePercent": it.ChangePercent, "volume": it.Volume, "marketCap": it.MarketCap, "marketTime": it.MarketTime,
+			"segment": segment, "sector": sector,
 		})
 	}
 	return out

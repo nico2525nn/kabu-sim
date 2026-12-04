@@ -31,11 +31,12 @@ type Store struct {
 	// DepositFinalize runs inside the deposit transaction. The application
 	// installs it to perform collateral top-up, negative-state reset and the
 	// complete AccountSummary snapshot before the durable response is saved.
-	DepositFinalize   func(ctx context.Context, tx *sql.Tx, acc Account, amount money.Money) ([]byte, error)
-	subMu             sync.Mutex
-	subOffset         int
-	subPriorityOffset int
-	subOver           bool
+	DepositFinalize     func(ctx context.Context, tx *sql.Tx, acc Account, amount money.Money) ([]byte, error)
+	NotificationChanged func(userID, kind string)
+	subMu               sync.Mutex
+	subOffset           int
+	subPriorityOffset   int
+	subOver             bool
 }
 
 func Open(path string) (*Store, error) {
@@ -85,6 +86,9 @@ func (s *Store) migrate() error {
 	// initial schema. Fresh databases already contain these columns.
 	compat := []struct{ table, column, def string }{
 		{"ledger_entries", "amount_jpy", "TEXT NOT NULL DEFAULT ''"},
+		{"instruments", "name_en", "TEXT NOT NULL DEFAULT ''"},
+		{"instruments", "segment", "TEXT NOT NULL DEFAULT ''"},
+		{"instruments", "sector", "TEXT NOT NULL DEFAULT ''"},
 		{"holdings", "transferred_quantity", "TEXT NOT NULL DEFAULT '0'"},
 		{"notifications", "dedupe_key", "TEXT NOT NULL DEFAULT ''"},
 		{"reservations", "margin_position_id", "TEXT NOT NULL DEFAULT ''"},
@@ -95,6 +99,7 @@ func (s *Store) migrate() error {
 		{"margin_positions", "open_fill_id", "TEXT NOT NULL DEFAULT ''"},
 		{"margin_positions", "lineage_state", "TEXT NOT NULL DEFAULT 'EXACT'"},
 		{"fills", "margin_position_id", "TEXT NOT NULL DEFAULT ''"},
+		{"fills", "settled_amount", "TEXT NOT NULL DEFAULT ''"},
 		{"performance_flow_events", "applied_adjustment_jpy", "TEXT NOT NULL DEFAULT '0'"},
 		{"performance_flow_margin_facts", "cash_baked_jpy", "TEXT NOT NULL DEFAULT '0'"},
 		{"performance_flow_spot_facts", "movement_seq", "INTEGER NOT NULL DEFAULT 0"},

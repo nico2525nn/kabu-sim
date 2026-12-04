@@ -39,7 +39,7 @@ func TestStartQuoteStreamAutoUsesRuntimeCapability(t *testing.T) {
 				flusher.Flush()
 			}
 			ms := e.now.UnixMilli()
-			payload := fmt.Sprintf(`{"type":"quote","symbol":"7203.T","receivedAt":%q,"data":{"id":"7203.T","price":850,"time":%d}}`, e.now.Format(time.RFC3339Nano), ms)
+			payload := fmt.Sprintf(`{"type":"quote","symbol":"7203.T","receivedAt":%q,"data":{"id":"7203.T","price":850,"time":%d,"currency":"JPY"}}`, e.now.Format(time.RFC3339Nano), ms)
 			_, _ = w.Write([]byte(payload + "\n"))
 			if flusher != nil {
 				flusher.Flush()

@@ -11,6 +11,74 @@ import (
 	"time"
 )
 
+func TestMarginCloseRechecksLotAfterTransfer(t *testing.T) {
+	e := newEnv(t, rules.Full, "1000")
+	ctx := context.Background()
+	in := OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "100"}
+	_, _, fills, err := e.svc.PlaceFull(ctx, e.user.ID, in)
+	if err != nil || len(fills) != 1 {
+		t.Fatalf("open: fills=%d err=%v", len(fills), err)
+	}
+	lot := fills[0].MarginPositionID
+	in.Side, in.Effect, in.MarginPositionID = "SELL", "CLOSE", lot
+	estimate, err := e.svc.buildEstimate(ctx, e.user.ID, in, "full")
+	if err != nil || !estimate.estimate.CanSubmit {
+		t.Fatalf("preflight: %+v, %v", estimate.estimate.Reasons, err)
+	}
+	destination, err := e.svc.CreateAccount(ctx, e.user.ID, "destination", rules.Full, money.Must("1000000", money.JPY))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.store.Transfer(ctx, storage.TransferInput{UserID: e.user.ID, FromAccountID: e.acc.ID, ToAccountID: destination.ID,
+		Margin: []storage.TransferMargin{{PositionID: lot, Quantity: "100"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.store.Tx(ctx, func(tx *sql.Tx) error {
+		return e.svc.admitEstimateTx(ctx, tx, &estimate)
+	}); err == nil {
+		t.Fatal("admission accepted a lot owned by the destination")
+	}
+}
+
+func TestOrdersCursorIsStableForTiedOrdersAndScopedToAccount(t *testing.T) {
+	e := newEnv(t, rules.Full, "1000")
+	ctx := context.Background()
+	expected := make(map[string]bool)
+	for i := 0; i < 5; i++ {
+		order := e.fullBuy("100", "LIMIT", "900", "", "")[0]
+		expected[order.ID] = true
+	}
+	first, next, err := e.svc.Orders(ctx, e.user.ID, e.acc.ID, nil, 2, "")
+	if err != nil || len(first) != 2 || first[1].ID != next {
+		t.Fatalf("first page: %d %q %v", len(first), next, err)
+	}
+	other, err := e.svc.CreateAccount(ctx, e.user.ID, "other", rules.Full, money.Must("1000000", money.JPY))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = e.svc.Orders(ctx, e.user.ID, other.ID, nil, 2, next); err == nil {
+		t.Fatal("cursor accepted in a different account")
+	}
+	for len(first) > 0 {
+		for _, order := range first {
+			if !expected[order.ID] {
+				t.Fatalf("duplicate or foreign order %s", order.ID)
+			}
+			delete(expected, order.ID)
+		}
+		if next == "" {
+			break
+		}
+		first, next, err = e.svc.Orders(ctx, e.user.ID, e.acc.ID, nil, 2, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(expected) != 0 {
+		t.Fatalf("missing orders %v", expected)
+	}
+}
+
 func TestDelayedBracket(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
@@ -100,16 +168,19 @@ func TestBorrowAccumulates(t *testing.T) {
 func TestRejectOldMarketQuote(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	q, _ := e.store.Quote(ctx, e.inst.ID)
-	q.MarketTime = e.now.Add(-72 * time.Hour)
-	q.ProviderTime = q.MarketTime
-	q.Stale = true
+	q, err := e.store.Quote(ctx, e.inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.setNow(e.now.Add(31 * time.Minute))
+	// A response can be recent while its event timestamp is already old.
+	q.ReceivedAt = e.now
 	if err := e.store.UpsertQuote(ctx, q, "{}"); err != nil {
 		t.Fatal(err)
 	}
 	_, _, fs, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", Product: "CASH", Type: "MARKET", Quantity: "100"})
 	if err != nil {
-		return
+		t.Fatal(err)
 	}
 	if len(fs) > 0 {
 		t.Fatalf("full order filled at old market timestamp=%s", fs[0].MarketTime)

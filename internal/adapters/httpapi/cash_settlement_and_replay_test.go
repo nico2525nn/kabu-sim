@@ -140,6 +140,13 @@ func TestCashMatrixAndExactReplay(t *testing.T) {
 					if !actual.Equal(expected) {
 						t.Errorf("ledger actual=%s computed=%s", actual, expected)
 					}
+					if fill.SettledAmount != actual.String() || fill.SettlementCurrency != pair.settle {
+						t.Errorf("receipt settled=%s %s, booked=%s %s", fill.SettledAmount, fill.SettlementCurrency, actual, pair.settle)
+					}
+					persisted, err := st.Fills(context.Background(), auth.Account.ID, fill.OrderID, 10)
+					if err != nil || len(persisted) != 1 || persisted[0].SettledAmount != fill.SettledAmount {
+						t.Fatalf("persisted receipts=%+v, err=%v", persisted, err)
+					}
 					if pair.settle == money.JPY && !actual.Equal(decimal.RequireFromString(est.TotalJPY)) {
 						t.Errorf("JPY preview=%s actual=%s", est.TotalJPY, actual)
 					}

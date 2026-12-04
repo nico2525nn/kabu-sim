@@ -199,30 +199,11 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	info := authFrom(r)
-	var req struct {
-		Density       string         `json:"density"`
-		Notifications map[string]any `json:"notifications"`
-		DailySummary  *bool          `json:"dailySummary"`
-		Timezone      string         `json:"timezone"`
-	}
+	var req storage.SettingsPatch
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	cur, _ := s.svc.Settings(r.Context(), info.User.ID)
-	if req.Density == "" {
-		req.Density = cur.Density
-	}
-	if req.Timezone == "" {
-		req.Timezone = cur.Timezone
-	}
-	if req.Notifications == nil {
-		req.Notifications = cur.Notifications
-	}
-	daily := cur.DailySummary
-	if req.DailySummary != nil {
-		daily = *req.DailySummary
-	}
-	out, err := s.svc.UpdateSettings(r.Context(), info.User.ID, req.Density, req.Notifications, daily, req.Timezone)
+	out, err := s.svc.UpdateSettings(r.Context(), info.User.ID, req)
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -232,7 +213,8 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleJournal(w http.ResponseWriter, r *http.Request) {
 	info := authFrom(r)
-	out, err := s.svc.Journal(r.Context(), info.User.ID, r.URL.Query().Get("accountId"))
+	query := r.URL.Query()
+	out, err := s.svc.Journal(r.Context(), info.User.ID, query.Get("accountId"), query.Get("orderId"), query.Get("instrumentId"))
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -268,6 +250,31 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, storage.Err("STREAM_UNSUPPORTED", "streaming unavailable", 500))
 		return
 	}
+	mode := r.URL.Query().Get("mode")
+	var symbols map[string]bool
+	switch mode {
+	case "", "portfolio":
+	case "quote":
+		id := r.URL.Query().Get("instrument")
+		if id == "" || len(id) > 128 {
+			writeErr(w, r, storage.Err("VALIDATION", "instrument is required for quote mode", 400))
+			return
+		}
+		symbols = map[string]bool{id: true}
+	default:
+		writeErr(w, r, storage.Err("VALIDATION", "unknown event stream mode", 400))
+		return
+	}
+	ch := s.svc.Events.SubscribeFor(info.User.ID, symbols, mode == "", mode != "quote")
+	defer s.svc.Events.Unsubscribe(ch)
+	if mode == "portfolio" {
+		symbols, err := s.store.PortfolioSymbols(r.Context(), info.User.ID)
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		s.svc.Events.SetQuotes(ch, symbols)
+	}
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")
@@ -275,8 +282,7 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(200)
 	_, _ = fmt.Fprintf(w, "event: ready\ndata: {\"ok\":true,\"sessionId\":%q}\n\n", info.Session.ID)
 	flusher.Flush()
-	ch := s.svc.Events.Subscribe()
-	defer s.svc.Events.Unsubscribe(ch)
+	lastPrices := map[string]string{}
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -295,8 +301,33 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			if ev.UserID != "" && ev.UserID != info.User.ID {
-				continue
+			if mode == "portfolio" {
+				if ev.Type == "quote" {
+					id, _ := ev.Data["instrumentId"].(string)
+					price, _ := ev.Data["price"].(string)
+					if price == "" || lastPrices[id] == price {
+						continue
+					}
+					lastPrices[id] = price
+					_, _ = fmt.Fprint(w, "event: valuation\ndata: {\"type\":\"valuation\",\"data\":{}}\n\n")
+					flusher.Flush()
+					continue
+				}
+				refreshSymbols := ev.Type == "account.updated" || ev.Type == "account.created" ||
+					ev.Type == "transfer" || ev.Type == "margin.liquidated" ||
+					(ev.Type == "order.updated" && ev.Data["status"] == "FILLED")
+				if refreshSymbols {
+					next, err := s.store.PortfolioSymbols(r.Context(), info.User.ID)
+					if err != nil {
+						return
+					}
+					s.svc.Events.SetQuotes(ch, next)
+					for id := range lastPrices {
+						if !next[id] {
+							delete(lastPrices, id)
+						}
+					}
+				}
 			}
 			b, _ := json.Marshal(map[string]any{"type": ev.Type, "data": ev.Data, "at": ev.At.Format(time.RFC3339Nano)})
 			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, b)
@@ -305,7 +336,11 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 			if _, _, err := s.svc.Authenticate(r.Context(), info.Token); err != nil {
 				return
 			}
-			_, _ = fmt.Fprintf(w, ": keepalive %s\n\n", time.Now().UTC().Format(time.RFC3339))
+			if mode == "" {
+				_, _ = fmt.Fprintf(w, ": keepalive %s\n\n", time.Now().UTC().Format(time.RFC3339))
+			} else {
+				_, _ = fmt.Fprint(w, ":\n\n")
+			}
 			flusher.Flush()
 		}
 	}

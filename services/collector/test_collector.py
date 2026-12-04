@@ -51,17 +51,27 @@ def test_quote_from_info_price_basis_and_time():
     assert q["marketTime"].startswith("2026-")
 
 
-def test_search_filters_to_equities(monkeypatch):
+def test_search_filters_to_jp_us_common_equities(monkeypatch):
     class Result:
         quotes = [
             {"symbol": "AAPL", "quoteType": "EQUITY", "exchange": "NMS", "longname": "Apple"},
+            {"symbol": "AAPL.TO", "quoteType": "EQUITY", "exchange": "TOR", "longname": "Apple Toronto"},
+            {"symbol": "SPY", "quoteType": "ETF", "exchange": "PCX", "longname": "SPDR S&P 500"},
             {"symbol": "AAPL240119C", "quoteType": "OPTION", "exchange": "OPR"},
         ]
     monkeypatch.setattr(collector.yf, "Search", lambda *a, **k: Result())
     collector.cache._data.clear()
-    r = client.get("/internal/search?q=apple", headers=H)
+    r = client.get("/internal/search?q=apple&market=US", headers=H)
     assert r.status_code == 200
     assert [x["symbol"] for x in r.json()["results"]] == ["AAPL"]
+
+
+def test_market_metadata_wins_over_suffix_and_unknown_is_not_us():
+    assert collector._market("AAPL", "NMS") == "US"
+    assert collector._market("7203.T", "JPX") == "JP"
+    assert collector._market("AAPL.TO", "TOR") == ""
+    assert collector._market("AAPL", None) == ""
+    assert collector._market("USDJPY=X", "CCY") == "FX"
 
 
 class FakeTicker:
@@ -118,16 +128,29 @@ def test_rankings_shape_and_error_are_explicit(monkeypatch):
 
     def fake_screen(query, size=None, sortField=None, sortAsc=None):
         captured["sort"] = sortField
-        return {"total": 1, "quotes": [{
-            "symbol": "7203.T", "quoteType": "EQUITY", "exchange": "JPX", "currency": "JPY",
-            "longName": "Toyota", "regularMarketPrice": 3384.0, "regularMarketChangePercent": 1.2,
-            "regularMarketVolume": 100, "marketCap": 1, "regularMarketTime": 1795761000,
-        }]}
+        return {"total": 3, "quotes": [
+            {
+                "symbol": "7203.T", "quoteType": "EQUITY", "exchange": "JPX", "currency": "JPY",
+                "longName": "Toyota", "regularMarketPrice": 3384.0, "regularMarketChangePercent": 1.2,
+                "regularMarketVolume": 100, "marketCap": 1, "regularMarketTime": 1795761000,
+            },
+            {
+                "symbol": "AAPL.TO", "quoteType": "EQUITY", "exchange": "TOR", "currency": "CAD",
+                "longName": "Apple Toronto", "regularMarketPrice": 1.0, "regularMarketChangePercent": 1.0,
+                "regularMarketVolume": 100, "marketCap": 1, "regularMarketTime": 1795761000,
+            },
+            {
+                "symbol": "1306.T", "quoteType": "ETF", "exchange": "JPX", "currency": "JPY",
+                "longName": "ETF", "regularMarketPrice": 1.0, "regularMarketChangePercent": 1.0,
+                "regularMarketVolume": 100, "marketCap": 1, "regularMarketTime": 1795761000,
+            },
+        ]}
     monkeypatch.setattr(collector.yf, "screen", fake_screen)
     collector.cache._data.clear()
     r = client.get("/internal/rankings?market=JP&preset=gainers&limit=5", headers=H)
     assert r.status_code == 200
     body = r.json()
+    assert [x["symbol"] for x in body["items"]] == ["7203.T"]
     assert body["items"][0]["market"] == "JP"
     assert body["universe"] != "only viewed instruments"
     assert captured["sort"] == "percentchange"

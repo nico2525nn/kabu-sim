@@ -133,6 +133,16 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+func (s *Server) handlePortfolioAnalytics(w http.ResponseWriter, r *http.Request) {
+	out, err := s.svc.PortfolioAnalytics(r.Context(), authFrom(r).User.ID, r.URL.Query().Get("range"))
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, 200, out)
+}
+
 func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	info := authFrom(r)
 	var req struct {

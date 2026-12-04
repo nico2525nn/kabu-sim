@@ -3,7 +3,7 @@
 // and expectedVersion are stored; completion only removes the very record that
 // produced the response, so a stale A response cannot clear a newer intent.
 import { newIdempotencyKey } from './api'
-import type { TransferInput } from './types'
+import type { OrderInput, TransferInput } from './types'
 
 export type OperationStatus = 'pending' | 'unknown' | 'failed'
 
@@ -124,6 +124,19 @@ export function beginOperation(scope: string, owner: string, payload: unknown, e
 // expectedVersion.
 export function beginTransferOperation(owner: string, command: TransferInput): StoredOperation {
   return beginOperation('transfer', owner, { command })
+}
+
+// Matching is for routing the operator back to an uncertain submission.
+// Only the persisted command, with its original version and key, is replayed.
+export function unresolvedOrder(command: OrderInput): StoredOperation | undefined {
+  const key = (input: OrderInput) => {
+    const { expectedVersion: _version, memo: _memo, expectedPrice: _price, expectedFxRate: _fx, ...economic } = input
+    return stable(economic)
+  }
+  const fingerprint = key(command)
+  return listUnresolved(command.accountId).find((op) =>
+    op.scope === 'order' && op.payload !== null && typeof op.payload === 'object' &&
+    key(op.payload as OrderInput) === fingerprint)
 }
 
 export function markOperationUnknown(op: StoredOperation): void {

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { OrderTicket } from './OrderTicket'
 import * as api from '../api'
@@ -39,7 +39,7 @@ it('remainder confirmation identifies account, instrument and native price curre
  vi.mocked(api.accounts.get).mockResolvedValue({...detail,holdings:[{id:'h1',instrumentId:'US:AAPL',symbol:'AAPL',name:'Apple',quantity:'0.118063',avgCost:'100.13',price:'100.13',marketValueJpy:'1773',unrealizedJpy:'0',fractionalRemainder:'0.118063'} as never]})
  vi.spyOn(api.accounts,'remainderEstimate').mockResolvedValue({accountId:'acc1',instrumentId:'US:AAPL',symbol:'AAPL',quantity:'0.118063',price:'100.13',amountJpy:'1770',feesNative:'0.0587',feesJpy:'9',currency:'USD',proceedsJpy:'1761',canSubmit:true,reasons:[],expectedVersion:1} as never)
  render(<MemoryRouter initialEntries={['/accounts/acc1']}><Routes><Route path="/accounts/:accountId" element={<AccountPage/>}/></Routes></MemoryRouter>)
- fireEvent.click(await screen.findByRole('button',{name:'端株'}))
+ fireEvent.click(await within(await screen.findByRole('table')).findByRole('button',{name:'端株を売却'}))
  const dialog=await screen.findByRole('dialog',{name:'端株を売却'})
  expect(dialog.textContent).toContain('Main')
  expect(dialog.textContent).toContain('AAPL')

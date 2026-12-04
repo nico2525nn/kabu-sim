@@ -208,72 +208,88 @@ func (s *Store) ProjectMarginAccrual(ctx context.Context, positionID string, at 
 	return s.marginAccrualFor(p, s.profileForRuleVersion(ctx, nil, p.RuleVersion), parseTime(last), at)
 }
 
-func (s *Store) accrueMarginPositionAsOfTx(ctx context.Context, tx *sql.Tx, positionID string, at time.Time) (MarginPosition, error) {
+func (s *Store) accrueMarginPositionAsOfTx(ctx context.Context, tx *sql.Tx, positionID string, at time.Time) (MarginPosition, bool, error) {
 	p, err := s.MarginPositionTx(ctx, tx, positionID)
 	if err != nil {
-		return MarginPosition{}, err
+		return MarginPosition{}, false, err
 	}
 	if p.Status != "OPEN" {
-		return p, nil
+		return p, false, nil
 	}
 	var last string
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(interest_last_accrued_at,opened_at) FROM margin_positions WHERE id=?`, positionID).Scan(&last); err != nil {
-		return MarginPosition{}, err
+		return MarginPosition{}, false, err
 	}
 	interest, borrow, err := s.marginAccrualFor(p, s.profileForRuleVersion(ctx, tx, p.RuleVersion), parseTime(last), at)
 	if err != nil || (interest.IsZero() && borrow.IsZero()) {
-		return p, err
+		return p, false, err
 	}
 	p.AccruedInterestJPY = p.AccruedInterestJPY.Add(interest)
 	p.AccruedBorrowJPY = p.AccruedBorrowJPY.Add(borrow)
 	if _, err := tx.ExecContext(ctx, `UPDATE margin_positions SET accrued_interest_jpy=?, accrued_borrow_jpy=?, interest_last_accrued_at=? WHERE id=?`,
 		p.AccruedInterestJPY.String(), p.AccruedBorrowJPY.String(), fmtTime(at), positionID); err != nil {
-		return MarginPosition{}, err
+		return MarginPosition{}, false, err
 	}
 	seq, err := s.NextAuditSeqTx(ctx, tx)
 	if err != nil {
-		return MarginPosition{}, err
+		return MarginPosition{}, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO margin_accrual_events(id,position_id,account_id,interest_jpy,borrow_jpy,operation_seq,accrued_at) VALUES(?,?,?,?,?,?,?)`,
 		NewID("mac"), positionID, p.AccountID, interest.String(), borrow.String(), seq, fmtTime(at)); err != nil {
-		return MarginPosition{}, err
+		return MarginPosition{}, false, err
 	}
-	return p, nil
+	return p, true, nil
 }
 
 // AccrueMarginPositionAsOfTx settles unbooked calendar-day costs inside the
 // caller's transaction, before the position is closed or transferred.
 func (s *Store) AccrueMarginPositionAsOfTx(ctx context.Context, tx *sql.Tx, positionID string, at time.Time) (MarginPosition, error) {
-	return s.accrueMarginPositionAsOfTx(ctx, tx, positionID, at)
+	position, _, err := s.accrueMarginPositionAsOfTx(ctx, tx, positionID, at)
+	return position, err
 }
 
-func (s *Store) accrueMarginAccountAsOfTx(ctx context.Context, tx *sql.Tx, accountID string, at time.Time) error {
+func (s *Store) accrueMarginAccountAsOfTx(ctx context.Context, tx *sql.Tx, accountID string, at time.Time) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM margin_positions WHERE account_id=? AND status='OPEN'`, accountID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	ids := []string{}
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return err
+			return false, err
 		}
 		ids = append(ids, id)
 	}
 	rows.Close()
-	for _, id := range ids {
-		if _, err := s.accrueMarginPositionAsOfTx(ctx, tx, id, at); err != nil {
-			return err
-		}
+	if err := rows.Err(); err != nil {
+		return false, err
 	}
-	return nil
+	changed := false
+	for _, id := range ids {
+		_, accrued, err := s.accrueMarginPositionAsOfTx(ctx, tx, id, at)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || accrued
+	}
+	return changed, nil
 }
 
 func (s *Store) AccrueMarginPositions(ctx context.Context, accountID string, now time.Time) error {
-	return s.Tx(ctx, func(tx *sql.Tx) error {
-		return s.accrueMarginAccountAsOfTx(ctx, tx, accountID, now)
+	_, err := s.AccrueMarginPositionsChanged(ctx, accountID, now)
+	return err
+}
+
+func (s *Store) AccrueMarginPositionsChanged(ctx context.Context, accountID string, now time.Time) (bool, error) {
+	var changed bool
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		changed, err = s.accrueMarginAccountAsOfTx(ctx, tx, accountID, now)
+		return err
 	})
+	return err == nil && changed, err
 }
 
 func marketOfCurrency(ccy string) string {

@@ -1,4 +1,4 @@
-import { ApiError, accounts, conversions, orders, transfers } from './api'
+import { commandRejected, accounts, conversions, orders, transfers } from './api'
 import type { OrderInput, TransferInput } from './types'
 import { completeOperation, markOperationFailed, markOperationUnknown, type StoredOperation } from './operations'
 
@@ -30,7 +30,7 @@ export async function retryOperation(op: StoredOperation): Promise<{ ok: boolean
     return { ok: true }
   } catch (err) {
     const message = err instanceof Error ? err.message : '再試行できません'
-    if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 403) {
+    if (commandRejected(err)) {
       markOperationFailed(op, message)
     } else {
       markOperationUnknown(op)

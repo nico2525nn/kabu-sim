@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"time"
 
 	"github.com/shopspring/decimal"
 	"kabu-sim/internal/domain/money"
@@ -25,13 +26,16 @@ func (s *Store) MarginDepositTx(ctx context.Context, tx *sql.Tx, accountID strin
 	return total, rows.Err()
 }
 
-func (s *Store) PreviousObservation(ctx context.Context, instrumentID string) (decimal.Decimal, string, error) {
+func (s *Store) PreviousTradedObservation(ctx context.Context, instrumentID string, from, before, receivedBy time.Time) (decimal.Decimal, time.Time, error) {
 	var price, marketTime string
-	err := s.DB.QueryRowContext(ctx, `SELECT price,market_time FROM observations WHERE instrument_id=? ORDER BY id DESC LIMIT 1 OFFSET 1`, instrumentID).Scan(&price, &marketTime)
+	err := s.DB.QueryRowContext(ctx, `SELECT price,market_time FROM observations
+		WHERE instrument_id=? AND price_basis='TRADED' AND stale=0
+		  AND julianday(market_time)>=julianday(?) AND julianday(market_time)<julianday(?) AND julianday(received_at)<=julianday(?)
+		ORDER BY julianday(market_time) DESC,id DESC LIMIT 1`, instrumentID, fmtTime(from), fmtTime(before), fmtTime(receivedBy)).Scan(&price, &marketTime)
 	if err != nil {
-		return decimal.Zero, "", err
+		return decimal.Zero, time.Time{}, err
 	}
-	return dec(price), marketTime, nil
+	return dec(price), parseTime(marketTime), nil
 }
 
 func (s *Store) AvailableCashPlain(ctx context.Context, accountID string, ccy money.Currency) (decimal.Decimal, error) {

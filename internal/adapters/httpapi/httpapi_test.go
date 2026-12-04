@@ -145,6 +145,31 @@ func newHarnessWithServer(t *testing.T, ts *httptest.Server) *harness {
 	return &harness{t: t, server: ts, client: &http.Client{Jar: jar, Timeout: 10 * time.Second}}
 }
 
+func TestSettingsPatchRetainsIndependentChanges(t *testing.T) {
+	h := newHarness(t)
+	h.register("settings@example.test")
+	path := "/api/v1/settings"
+	for _, patch := range []map[string]any{
+		{"notifications": map[string]bool{"executions": false}},
+		{"density": "DETAIL", "notifications": map[string]bool{"alerts": true}},
+		{"dailySummary": true},
+	} {
+		status, body, _ := h.req(http.MethodPatch, path, patch, nil)
+		if status != http.StatusOK {
+			t.Fatalf("patch failed: %d %s", status, body)
+		}
+	}
+	status, body, _ := h.req(http.MethodGet, path, nil, nil)
+	var result storage.Settings
+	if err := json.Unmarshal(body, &result); err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusOK || result.Density != "DETAIL" || !result.DailySummary ||
+		result.Notifications["executions"] != false || result.Notifications["alerts"] != true {
+		t.Fatalf("a partial change erased an earlier preference: %d %s", status, body)
+	}
+}
+
 func TestLoginPasswordChangeAndSessionRevocation(t *testing.T) {
 	h := newHarness(t)
 	h.register("pw@example.com")

@@ -25,6 +25,26 @@ type Instrument struct {
 	LotSizeS       string          `json:"lotSize"`
 	Active         bool            `json:"active"`
 	UpdatedAt      time.Time       `json:"updatedAt"`
+	// JP listings carry the exchange's Japanese name, market segment and
+	// 33-sector classification (JPX listed-company file).
+	NameEN  string `json:"nameEn,omitempty"`
+	Segment string `json:"segment,omitempty"`
+	Sector  string `json:"sector,omitempty"`
+}
+
+const instrumentCols = `id,market,exchange,local_symbol,provider_symbol,name,currency,quote_type,lot_size,active,updated_at,name_en,segment,sector`
+
+type rowScanner interface{ Scan(dest ...any) error }
+
+func scanInstrument(row rowScanner, in *Instrument) error {
+	var lot, updated string
+	var active int
+	if err := row.Scan(&in.ID, &in.Market, &in.Exchange, &in.LocalSymbol, &in.ProviderSymbol, &in.Name, &in.Currency, &in.QuoteType, &lot, &active, &updated,
+		&in.NameEN, &in.Segment, &in.Sector); err != nil {
+		return err
+	}
+	in.LotSize, in.LotSizeS, in.Active, in.UpdatedAt = dec(lot), lot, active == 1, parseTime(updated)
+	return nil
 }
 
 type Quote struct {
@@ -70,11 +90,25 @@ func (s *Store) UpsertInstrument(ctx context.Context, in Instrument) (Instrument
 	}
 	in.UpdatedAt = now
 	in.LotSizeS = in.LotSize.String()
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO instruments(id,market,exchange,local_symbol,provider_symbol,name,currency,quote_type,lot_size,active,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+	// Provider names are English; a JP code with an exchange listing keeps
+	// its Japanese name, and the provider name stays searchable as name_en.
+	in.NameEN = in.Name
+	if in.Market == rules.JP {
+		var name, segment, sector string
+		err := s.DB.QueryRowContext(ctx, `SELECT name,segment,sector FROM jp_listings WHERE code=?`, in.LocalSymbol).Scan(&name, &segment, &sector)
+		if err == nil && name != "" {
+			in.Name, in.Segment, in.Sector = name, segment, sector
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Instrument{}, err
+		}
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO instruments(id,market,exchange,local_symbol,provider_symbol,name,currency,quote_type,lot_size,active,created_at,updated_at,name_en,segment,sector)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET exchange=excluded.exchange,local_symbol=excluded.local_symbol,provider_symbol=excluded.provider_symbol,
-		name=excluded.name,currency=excluded.currency,quote_type=excluded.quote_type,lot_size=excluded.lot_size,active=excluded.active,updated_at=excluded.updated_at`,
-		in.ID, in.Market, in.Exchange, in.LocalSymbol, in.ProviderSymbol, in.Name, in.Currency, in.QuoteType, in.LotSize.String(), boolInt(in.Active), fmtTime(now), fmtTime(now))
+		name=excluded.name,currency=excluded.currency,quote_type=excluded.quote_type,lot_size=excluded.lot_size,active=excluded.active,updated_at=excluded.updated_at,
+		name_en=excluded.name_en,segment=excluded.segment,sector=excluded.sector`,
+		in.ID, in.Market, in.Exchange, in.LocalSymbol, in.ProviderSymbol, in.Name, in.Currency, in.QuoteType, in.LotSize.String(), boolInt(in.Active), fmtTime(now), fmtTime(now),
+		in.NameEN, in.Segment, in.Sector)
 	if err != nil {
 		return Instrument{}, err
 	}
@@ -90,14 +124,10 @@ func marketIDPrefix(m rules.Market) string {
 
 func (s *Store) Instrument(ctx context.Context, id string) (Instrument, error) {
 	var in Instrument
-	var lot, updated string
-	var active int
-	err := s.DB.QueryRowContext(ctx, `SELECT id,market,exchange,local_symbol,provider_symbol,name,currency,quote_type,lot_size,active,updated_at
-		FROM instruments WHERE id=?`, id).Scan(&in.ID, &in.Market, &in.Exchange, &in.LocalSymbol, &in.ProviderSymbol, &in.Name, &in.Currency, &in.QuoteType, &lot, &active, &updated)
+	err := scanInstrument(s.DB.QueryRowContext(ctx, `SELECT `+instrumentCols+` FROM instruments WHERE id=?`, id), &in)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Instrument{}, ErrNotFound
 	}
-	in.LotSize, in.LotSizeS, in.Active, in.UpdatedAt = dec(lot), lot, active == 1, parseTime(updated)
 	return in, err
 }
 
@@ -117,16 +147,31 @@ func (s *Store) SearchInstruments(ctx context.Context, query string, market rule
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
-	q := "%" + strings.ToLower(strings.TrimSpace(query)) + "%"
-	args := []any{q, q}
-	where := `(LOWER(name) LIKE ? OR LOWER(local_symbol) LIKE ?)`
-	if market.Valid() {
-		where += ` AND market=?`
+	q := strings.ToLower(NormalizeWidth(strings.TrimSpace(query)))
+	args := []any{q}
+	where := `(instr(LOWER(name), ?1)>0 OR instr(LOWER(name_en), ?1)>0 OR instr(LOWER(local_symbol), ?1)>0) AND quote_type='EQUITY'`
+	jpExchanges := `(exchange IN ('JPX','TYO','OSA') OR exchange='')`
+	usExchanges := `(exchange IN ('NYQ','NMS','NGM','NCM','ASE','AMEX','PCX','BTS','NYSE','NASDAQ','NYSEAMERICAN') OR exchange='')`
+	switch market {
+	case rules.JP:
+		where += ` AND market=? AND ` + jpExchanges
 		args = append(args, market)
+	case rules.US:
+		where += ` AND market=? AND ` + usExchanges
+		args = append(args, market)
+	default:
+		where += ` AND ((market='JP' AND ` + jpExchanges + `) OR (market='US' AND ` + usExchanges + `))`
 	}
 	args = append(args, limit)
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,market,exchange,local_symbol,provider_symbol,name,currency,quote_type,lot_size,active,updated_at
-		FROM instruments WHERE `+where+` ORDER BY active DESC, name LIMIT ?`, args...)
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+instrumentCols+`
+		FROM instruments WHERE `+where+`
+		ORDER BY active DESC, CASE
+			WHEN LOWER(local_symbol)=?1 THEN 0
+			WHEN LOWER(name)=?1 OR LOWER(name_en)=?1 THEN 1
+			WHEN instr(LOWER(local_symbol),?1)=1 THEN 2
+			WHEN instr(LOWER(name),?1)=1 OR instr(LOWER(name_en),?1)=1 THEN 3
+			ELSE 4
+		END, length(name), name, id LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -134,12 +179,9 @@ func (s *Store) SearchInstruments(ctx context.Context, query string, market rule
 	out := []Instrument{}
 	for rows.Next() {
 		var in Instrument
-		var lot, updated string
-		var active int
-		if err := rows.Scan(&in.ID, &in.Market, &in.Exchange, &in.LocalSymbol, &in.ProviderSymbol, &in.Name, &in.Currency, &in.QuoteType, &lot, &active, &updated); err != nil {
+		if err := scanInstrument(rows, &in); err != nil {
 			return nil, err
 		}
-		in.LotSize, in.LotSizeS, in.Active, in.UpdatedAt = dec(lot), lot, active == 1, parseTime(updated)
 		out = append(out, in)
 	}
 	return out, rows.Err()
@@ -150,12 +192,19 @@ func (s *Store) UpsertQuote(ctx context.Context, q Quote, rawJSON string) error 
 	return err
 }
 
+// MaxQuoteClockSkew tolerates small differences between provider and local clocks.
+const MaxQuoteClockSkew = 2 * time.Minute
+
 // UpsertQuoteOrdered preserves the latest event-time quote. An older market
 // timestamp arriving later is recorded as history (for audit/correction
 // analysis) but cannot become the latest price or drive execution. Equal
 // timestamps remain correctable.
 func (s *Store) UpsertQuoteOrdered(ctx context.Context, q Quote, rawJSON string) (bool, error) {
 	now := s.now()
+	future := now.Add(MaxQuoteClockSkew)
+	if q.MarketTime.IsZero() || q.MarketTime.After(future) {
+		return false, nil
+	}
 	if q.ReceivedAt.IsZero() {
 		q.ReceivedAt = now
 	}
@@ -170,19 +219,13 @@ func (s *Store) UpsertQuoteOrdered(ctx context.Context, q Quote, rawJSON string)
 		ON CONFLICT(instrument_id) DO UPDATE SET price=excluded.price,previous_close=excluded.previous_close,day_high=excluded.day_high,
 		day_low=excluded.day_low,volume=excluded.volume,currency=excluded.currency,market_time=excluded.market_time,provider_time=excluded.provider_time,
 		received_at=excluded.received_at,source=excluded.source,price_basis=excluded.price_basis,market_state=excluded.market_state,stale=excluded.stale,raw_json=excluded.raw_json
-		WHERE julianday(excluded.market_time) >= julianday(quotes.market_time)`,
+		WHERE julianday(excluded.market_time) >= julianday(quotes.market_time) OR julianday(quotes.market_time)>julianday(?)`,
 		q.InstrumentID, decs(q.Price), decs(q.PreviousClose), decs(q.DayHigh), decs(q.DayLow), decs(q.Volume), q.Currency,
-		fmtTime(q.MarketTime), fmtTime(q.ProviderTime), fmtTime(q.ReceivedAt), q.Source, q.PriceBasis, q.MarketState, boolInt(q.Stale), rawJSON)
+		fmtTime(q.MarketTime), fmtTime(q.ProviderTime), fmtTime(q.ReceivedAt), q.Source, q.PriceBasis, q.MarketState, boolInt(q.Stale), rawJSON, fmtTime(future))
 	if err != nil {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
-	if n == 0 && q.Stale {
-		// A late historical/stale response is evidence that the provider feed is
-		// out of order; keep the newest price but suspend live execution until a
-		// fresh valid observation arrives.
-		_, _ = s.DB.ExecContext(ctx, `UPDATE quotes SET stale=1 WHERE instrument_id=?`, q.InstrumentID)
-	}
 	_, err = s.DB.ExecContext(ctx, `INSERT INTO observations(instrument_id,price,currency,market_time,provider_time,received_at,source,price_basis,stale)
 		SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM observations WHERE instrument_id=? AND market_time=? AND price=? AND source=?)`,
 		q.InstrumentID, decs(q.Price), q.Currency, fmtTime(q.MarketTime), fmtTime(q.ProviderTime), fmtTime(q.ReceivedAt), q.Source, q.PriceBasis, boolInt(q.Stale),
@@ -368,7 +411,7 @@ func (s *Store) RemoveWatch(ctx context.Context, userID, instrumentID string) er
 }
 
 func (s *Store) Watchlist(ctx context.Context, userID string) ([]Instrument, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT i.id,i.market,i.exchange,i.local_symbol,i.provider_symbol,i.name,i.currency,i.quote_type,i.lot_size,i.active,i.updated_at
+	rows, err := s.DB.QueryContext(ctx, `SELECT i.id,i.market,i.exchange,i.local_symbol,i.provider_symbol,i.name,i.currency,i.quote_type,i.lot_size,i.active,i.updated_at,i.name_en,i.segment,i.sector
 		FROM watchlist w JOIN instruments i ON i.id=w.instrument_id WHERE w.user_id=? ORDER BY w.added_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -377,12 +420,9 @@ func (s *Store) Watchlist(ctx context.Context, userID string) ([]Instrument, err
 	out := []Instrument{}
 	for rows.Next() {
 		var in Instrument
-		var lot, updated string
-		var active int
-		if err := rows.Scan(&in.ID, &in.Market, &in.Exchange, &in.LocalSymbol, &in.ProviderSymbol, &in.Name, &in.Currency, &in.QuoteType, &lot, &active, &updated); err != nil {
+		if err := scanInstrument(rows, &in); err != nil {
 			return nil, err
 		}
-		in.LotSize, in.LotSizeS, in.Active, in.UpdatedAt = dec(lot), lot, active == 1, parseTime(updated)
 		out = append(out, in)
 	}
 	return out, rows.Err()
@@ -489,7 +529,7 @@ func (s *Store) InstrumentsByIDs(ctx context.Context, ids []string) (map[string]
 	for i, id := range ids {
 		args[i] = id
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,market,exchange,local_symbol,provider_symbol,name,currency,quote_type,lot_size,active,updated_at
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+instrumentCols+`
 		FROM instruments WHERE id IN (`+ph+`)`, args...)
 	if err != nil {
 		return nil, err
@@ -497,12 +537,9 @@ func (s *Store) InstrumentsByIDs(ctx context.Context, ids []string) (map[string]
 	defer rows.Close()
 	for rows.Next() {
 		var in Instrument
-		var lot, updated string
-		var active int
-		if err := rows.Scan(&in.ID, &in.Market, &in.Exchange, &in.LocalSymbol, &in.ProviderSymbol, &in.Name, &in.Currency, &in.QuoteType, &lot, &active, &updated); err != nil {
+		if err := scanInstrument(rows, &in); err != nil {
 			return nil, err
 		}
-		in.LotSize, in.LotSizeS, in.Active, in.UpdatedAt = dec(lot), lot, active == 1, parseTime(updated)
 		out[in.ID] = in
 	}
 	return out, rows.Err()

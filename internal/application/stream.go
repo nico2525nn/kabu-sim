@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -134,12 +135,28 @@ func (s *Service) applyStreamFrame(ctx context.Context, f marketprovider.StreamF
 		}
 		_ = s.Store.RecordLatency(ctx, "FX:USDJPY", "collector-stream", "stream", mt, received, s.now())
 		s.PublishPublic("quote", map[string]any{"instrumentId": "FX:USDJPY", "price": price.String(), "currency": "JPY",
-			"marketTime": mt.Format(time.RFC3339Nano), "receivedAt": received.Format(time.RFC3339Nano), "source": "collector-stream", "priceBasis": "TRADED", "marketState": "OPEN", "stale": false})
+			"marketTime": mt.Format(time.RFC3339Nano), "receivedAt": received.Format(time.RFC3339Nano), "source": "collector-stream", "priceBasis": "TRADED", "marketState": "OPEN", "stale": storage.FXQuoteStale(s.now(), mt)})
 		return nil
 	}
 	in, err := s.Store.InstrumentByProvider(ctx, symbol)
 	if err != nil {
 		return nil
+	}
+	feedCurrency := ""
+	if raw, ok := f.Data["currency"].(string); ok {
+		feedCurrency = strings.ToUpper(strings.TrimSpace(raw))
+	}
+	// A stock stream is an execution-grade path. Missing or mismatched feed
+	// currency is rejected before latest-quote promotion or order evaluation.
+	if in.QuoteType == "EQUITY" {
+		if feedCurrency == "" {
+			return errors.New("stream quote missing currency")
+		}
+		if feedCurrency != strings.ToUpper(string(in.Currency)) {
+			return fmt.Errorf("stream quote currency %s does not match instrument %s", feedCurrency, in.Currency)
+		}
+	} else if feedCurrency != "" && feedCurrency != strings.ToUpper(string(in.Currency)) {
+		return fmt.Errorf("stream quote currency %s does not match instrument %s", feedCurrency, in.Currency)
 	}
 	existing, _ := s.Store.Quote(ctx, in.ID)
 	q := storage.Quote{InstrumentID: in.ID, Price: price, Currency: in.Currency, PreviousClose: existing.PreviousClose,

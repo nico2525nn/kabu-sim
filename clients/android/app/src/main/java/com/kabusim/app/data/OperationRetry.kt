@@ -3,6 +3,11 @@ package com.kabusim.app.data
 import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
+
+fun commandRejected(error: Throwable): Boolean = error is ApiException &&
+    error.status in 400..499 && error.status !in setOf(401, 403, 408, 429) &&
+    !error.code.startsWith("HTTP_") && error.code != "IDEMPOTENCY_CONFLICT"
 
 object OperationRetry {
     data class Result(val ok: Boolean, val message: String = "")
@@ -29,9 +34,11 @@ object OperationRetry {
             }
             OperationJournal.complete(context, record)
             Result(true)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             val message = error.message ?: "再試行できません"
-            if (error is ApiException && error.status in 400..499 && error.status != 401 && error.status != 403) {
+            if (commandRejected(error)) {
                 OperationJournal.markFailed(context, record, message)
             } else {
                 OperationJournal.markUnknown(context, record)

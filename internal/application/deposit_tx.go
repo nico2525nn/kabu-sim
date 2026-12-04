@@ -216,7 +216,7 @@ func (s *Service) buildAccountSummaryTx(ctx context.Context, tx *sql.Tx, acc sto
 	if ferr != nil {
 		fx, fxAt = decimal.NewFromInt(1), time.Time{}
 	}
-	fallback := ferr != nil
+	fallback := false
 	asOf := fxAt
 	if asOf.IsZero() {
 		asOf = s.now()
@@ -227,6 +227,7 @@ func (s *Service) buildAccountSummaryTx(ctx context.Context, tx *sql.Tx, acc sto
 		rate := decimal.NewFromInt(1)
 		if c.Currency == money.USD {
 			rate = fx
+			fallback = fallback || (ferr != nil && !c.Amount.IsZero())
 		}
 		val := c.Amount.Mul(rate).Round(0)
 		cashJPY = cashJPY.Add(val)
@@ -237,6 +238,7 @@ func (s *Service) buildAccountSummaryTx(ctx context.Context, tx *sql.Tx, acc sto
 		price := h.AvgCost
 		if q, ok := quotes[h.InstrumentID]; ok && q.Price.IsPositive() {
 			price = q.Price
+			fallback = fallback || q.Stale
 			if q.MarketTime.After(asOf) {
 				asOf = q.MarketTime
 			}
@@ -246,6 +248,7 @@ func (s *Service) buildAccountSummaryTx(ctx context.Context, tx *sql.Tx, acc sto
 		rate := decimal.NewFromInt(1)
 		if h.Currency == money.USD {
 			rate = fx
+			fallback = fallback || ferr != nil
 		}
 		holdingsJPY = holdingsJPY.Add(h.Quantity.Mul(price).Mul(rate).Round(0))
 		holdingsPNL = holdingsPNL.Add(h.Quantity.Mul(price.Sub(h.AvgCost)).Mul(rate).Round(0))
@@ -256,6 +259,7 @@ func (s *Service) buildAccountSummaryTx(ctx context.Context, tx *sql.Tx, acc sto
 		price := p.EntryPrice
 		if q, ok := quotes[p.InstrumentID]; ok && q.Price.IsPositive() {
 			price = q.Price
+			fallback = fallback || q.Stale
 			if q.MarketTime.After(asOf) {
 				asOf = q.MarketTime
 			}
@@ -265,6 +269,7 @@ func (s *Service) buildAccountSummaryTx(ctx context.Context, tx *sql.Tx, acc sto
 		rate := decimal.NewFromInt(1)
 		if p.Currency == money.USD {
 			rate = fx
+			fallback = fallback || ferr != nil
 		}
 		pnlNative := price.Sub(p.EntryPrice).Mul(p.Quantity)
 		if p.Side == "SHORT" {

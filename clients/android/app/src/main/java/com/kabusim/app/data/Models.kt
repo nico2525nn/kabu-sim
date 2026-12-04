@@ -67,6 +67,7 @@ data class AccountsOverview(
 data class Instrument(
     val id: String = "", val market: String = "", val exchange: String = "", val localSymbol: String = "", val name: String = "",
     val currency: String = "JPY", val quoteType: String = "", val lotSize: String = "1", val active: Boolean = true, val updatedAt: String = "",
+    val nameEn: String? = null, val segment: String? = null, val sector: String? = null,
 )
 data class Quote(
     val instrumentId: String = "", val price: String = "0", val previousClose: String = "0", val dayHigh: String = "0", val dayLow: String = "0",
@@ -79,6 +80,7 @@ data class RankingItem(
     val instrumentId: String = "", val symbol: String = "", val market: String = "", val name: String = "", val exchange: String = "",
     val currency: String = "JPY", val quoteType: String = "", val price: String = "0", val changePercent: String = "0",
     val volume: String = "0", val marketCap: String = "0", val marketTime: String = "",
+    val segment: String? = null, val sector: String? = null,
 )
 data class RankingResult(
     val market: String = "", val preset: String = "", val universe: String = "", val provider: String = "", val fetchedAt: String = "",
@@ -109,6 +111,7 @@ data class Fill(
     val id: String = "", val orderId: String = "", val quantity: String = "0", val price: String = "0", val currency: String = "JPY",
     val fxRate: String = "0", val feeNative: String = "0", val feeJpy: String = "0", val settlementCurrency: String = "JPY",
     val settledAmountJpy: String = "0", val determination: String? = null, val filledAt: String = "",
+    val settledAmount: String? = null,
 )
 data class OrderEstimate(
     val accountId: String = "", val instrumentId: String = "", val symbol: String = "", val name: String = "", val market: String = "",
@@ -121,8 +124,17 @@ data class OrderEstimate(
     val canSubmit: Boolean = false, val reasons: List<String> = emptyList(), val marketOpen: Boolean = false, val nextOpen: String? = null,
     val takeProfitPrice: String? = null, val stopLossPrice: String? = null, val oco: Boolean = false, val bracket: Boolean = false,
 )
-data class OrderData(val estimate: OrderEstimate = OrderEstimate(), val order: Order? = null, val fill: Fill? = null, val orders: List<Order> = emptyList(), val fills: List<Fill> = emptyList())
-data class OrdersResponse(val orders: List<Order> = emptyList())
+data class OrderData(
+    val estimate: OrderEstimate = OrderEstimate(),
+    val order: Order? = null,
+    val fill: Fill? = null,
+    @com.google.gson.annotations.SerializedName("orders") private val receivedOrders: List<Order>? = null,
+    @com.google.gson.annotations.SerializedName("fills") private val receivedFills: List<Fill>? = null,
+) {
+    val orders: List<Order> get() = receivedOrders.orEmpty()
+    val fills: List<Fill> get() = receivedFills.orEmpty()
+}
+data class OrdersResponse(val orders: List<Order> = emptyList(), val nextCursor: String? = null)
 data class OrderResponse(val order: Order = Order(), val fills: List<Fill> = emptyList())
 data class TransferCash(val currency: String = "JPY", val amount: String = "0")
 data class TransferSpot(val instrumentId: String = "", val quantity: String = "0")
@@ -167,6 +179,18 @@ data class OrderDetailResponse(val order: Order = Order(), val fills: List<Fill>
 data class CancelResponse(val order: Order = Order())
 data class AccountCreateResponse(val account: Account = Account())
 data class AccountDetailResponse(val account: AccountDetail = AccountDetail())
+data class PortfolioHistoryPoint(
+    val date: String = "", val totalAssetsJpy: String = "0", val fundingJpy: String = "0",
+    val investmentPnlJpy: String = "0", val quality: String = "ESTIMATE",
+)
+data class PortfolioActivity(val date: String = "", val buyFills: Int = 0, val sellFills: Int = 0)
+data class PortfolioAllocation(val id: String = "", val label: String = "", val valueJpy: String = "0")
+data class PortfolioAnalytics(
+    val asOf: String = "", val history: List<PortfolioHistoryPoint> = emptyList(),
+    val activity: List<PortfolioActivity> = emptyList(), val allocation: List<PortfolioAllocation> = emptyList(),
+    val lastCompleteDay: String? = null,
+)
+
 data class AccountSummaryResponse(val account: AccountSummary = AccountSummary())
 data class ConversionQuote(
     val fromCurrency: String = "JPY", val toCurrency: String = "USD", val fromAmount: String = "0", val toAmount: String = "0",

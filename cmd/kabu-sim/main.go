@@ -17,13 +17,14 @@ import (
 	_ "time/tzdata"
 
 	"kabu-sim/internal/adapters/httpapi"
+	"kabu-sim/internal/adapters/jpx"
 	"kabu-sim/internal/adapters/marketprovider"
 	"kabu-sim/internal/adapters/storage"
 	"kabu-sim/internal/application"
 	"kabu-sim/internal/domain/rules"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -64,6 +65,9 @@ func main() {
 	defer st.Close()
 	collector := marketprovider.New(*collectorURL, *collectorToken)
 	svc := application.New(st, collector)
+	if listingURL := env("KABU_JPX_LISTING_URL", jpx.DefaultURL); listingURL != "off" {
+		svc.JPListings = func(ctx context.Context) ([]storage.JPListing, error) { return jpx.Fetch(ctx, nil, listingURL) }
+	}
 
 	switch cmd {
 	case "migrate":
@@ -171,7 +175,39 @@ func env(k, def string) string {
 // batch. Quote polling is adaptive to either market being open; maintenance is
 // local and cheap. Jobs never overlap themselves.
 func runScheduler(ctx context.Context, svc *application.Service, logger *slog.Logger) {
-	var quoteMu, maintMu, dailyMu sync.Mutex
+	var quoteMu, maintMu, dailyMu, portfolioMu sync.Mutex
+	recordPortfolio := func() {
+		if !portfolioMu.TryLock() {
+			return
+		}
+		defer portfolioMu.Unlock()
+		job, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		if err := svc.CapturePortfolioSnapshots(job); err != nil && ctx.Err() == nil {
+			logger.Warn("portfolio history", "error", err)
+		}
+	}
+	refreshListings := func() {
+		job, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		if n, err := svc.RefreshJPListings(job); err != nil && ctx.Err() == nil {
+			logger.Warn("jp listings", "error", err)
+		} else if n > 0 {
+			logger.Info("jp listings", "applied", n)
+		}
+	}
+	go func() {
+		// Listings first so reworded notices use the Japanese names.
+		refreshListings()
+		job, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		if n, err := svc.RewriteLegacyNotices(job); err != nil && ctx.Err() == nil {
+			logger.Warn("legacy notices", "error", err)
+		} else if n > 0 {
+			logger.Info("legacy notices", "reworded", n)
+		}
+	}()
+	go recordPortfolio()
 	quoteTick := time.NewTicker(5 * time.Second)
 	defer quoteTick.Stop()
 	maintTick := time.NewTicker(30 * time.Second)
@@ -231,6 +267,8 @@ func runScheduler(ctx context.Context, svc *application.Service, logger *slog.Lo
 				}
 			}()
 		case <-dailyTick.C:
+			go recordPortfolio()
+			go refreshListings()
 			if dailyMu.TryLock() {
 				go func() {
 					defer dailyMu.Unlock()

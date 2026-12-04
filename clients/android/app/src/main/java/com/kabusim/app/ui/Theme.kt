@@ -1,6 +1,14 @@
 package com.kabusim.app.ui
 
+import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
@@ -87,15 +95,33 @@ private val DarkScheme = darkColorScheme(
     surfaceContainerHighest = Color(0xFF33353A),
 )
 
+/** Expressive shape scale: rounder containers, pill buttons. */
+val KabuShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(32.dp),
+)
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun KabuSimTheme(content: @Composable () -> Unit) {
-    // Pinned material3 1.5.0 provides the official expressive theme/motion
-    // implementation. Keep the neutral role-based palette and system type;
-    // default expressive type/shape/motion tokens come from the component set.
+    // Material 3 Expressive: wallpaper-based dynamic color on Android 12+
+    // (the expressive default), the brand palette elsewhere; expressive
+    // motion, emphasized type and the rounder shape scale.
+    val dark = isSystemInDarkTheme()
+    val context = LocalContext.current
+    val scheme = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dark -> DarkScheme
+        else -> LightScheme
+    }
     MaterialExpressiveTheme(
-        colorScheme = if (isSystemInDarkTheme()) DarkScheme else LightScheme,
+        colorScheme = scheme,
         motionScheme = MotionScheme.expressive(),
+        shapes = KabuShapes,
+        typography = Typography(),
         content = content,
     )
 }

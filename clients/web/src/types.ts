@@ -105,6 +105,22 @@ export interface AccountSummary extends Account {
   valuation: Valuation
 }
 
+export type PortfolioRange = '1m' | '3m' | '1y'
+
+export interface PortfolioAnalytics {
+  asOf: string
+  history: Array<{
+    date: string
+    totalAssetsJpy: string
+    fundingJpy: string
+    investmentPnlJpy: string
+    quality: 'MARKET' | 'ESTIMATE'
+  }>
+  activity: Array<{ date: string; buyFills: number; sellFills: number }>
+  allocation: Array<{ id: string; label: string; valueJpy: string }>
+  lastCompleteDay?: string
+}
+
 export interface Holding {
   id: string
   accountId: string
@@ -216,6 +232,10 @@ export interface Instrument {
   lotSize: string
   active: boolean
   updatedAt: string
+  /** JP listings: provider (English) name, exchange segment and 33-sector. */
+  nameEn?: string
+  segment?: string
+  sector?: string
 }
 
 export interface Quote {
@@ -253,6 +273,8 @@ export interface RankingItem {
   volume: string
   marketCap: string
   marketTime: string
+  segment?: string
+  sector?: string
 }
 
 export interface RankingResult {
@@ -392,6 +414,7 @@ export interface Fill {
   secFeeNative: string
   settlementCurrency: Currency
   settledAmountJpy: string
+  settledAmount?: string
   priceBasis: string
   quoteTime: string
   marketTime: string
@@ -460,6 +483,9 @@ export interface OrderInput {
   memo?: string
   validUntil?: string
   expectedVersion?: number
+  /** Easy orders: the price / mid FX rate the user confirmed. */
+  expectedPrice?: string
+  expectedFxRate?: string
 }
 
 export interface OrderResponse {

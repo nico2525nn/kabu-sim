@@ -7,6 +7,10 @@ import type {
 
 const BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '/api/v1'
 
+export function apiIdentity(): string {
+  return new URL(BASE, window.location.origin).href.replace(/\/+$/, '')
+}
+
 export class ApiError extends Error {
   status: number
   code: string
@@ -23,6 +27,12 @@ export class ApiError extends Error {
     this.details = details
     this.requestId = requestId
   }
+}
+
+export function commandRejected(error: unknown): boolean {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500 &&
+    ![401, 403, 408, 429].includes(error.status) && !error.retryable &&
+    !['HTTP_ERROR', 'IDEMPOTENCY_CONFLICT'].includes(error.code)
 }
 
 type RequestOptions = {
@@ -67,6 +77,12 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   return data as T
 }
 
+async function confirmed<T>(pending: Promise<T>, valid: (receipt: T) => boolean, message = '送信結果を確認できません'): Promise<T> {
+  const receipt = await pending
+  if (!receipt || !valid(receipt)) throw new Error(message)
+  return receipt
+}
+
 export function newIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID()
   return `web-${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -80,6 +96,24 @@ const q = (params: Record<string, string | number | boolean | undefined>) => {
 }
 
 export type MeResponse = { user: User; session: Session; settings: Settings }
+
+const marketReads = new Map<string, { until: number; pending: Promise<unknown> }>()
+
+function marketRead<T>(path: string, ttlMs: number): Promise<T> {
+  const now = Date.now()
+  const cached = marketReads.get(path)
+  if (cached && cached.until > now) return cached.pending as Promise<T>
+  if (marketReads.size >= 64) {
+    const oldest = marketReads.keys().next().value
+    if (oldest !== undefined) marketReads.delete(oldest)
+  }
+  const pending = request<T>(path).catch((error: unknown) => {
+    if (marketReads.get(path)?.pending === pending) marketReads.delete(path)
+    throw error
+  })
+  marketReads.set(path, { until: now + ttlMs, pending })
+  return pending
+}
 
 export const auth = {
   register: (body: { email: string; password: string; mode: 'EASY' | 'FULL'; initialFunds?: string; accountName?: string; initialCurrency?: 'JPY' | 'USD' }) =>
@@ -102,7 +136,8 @@ export const accounts = {
   patch: (id: string, body: { name?: string; mode?: 'EASY' | 'FULL' }) =>
     request<AccountDetail>(`/accounts/${encodeURIComponent(id)}`, { method: 'PATCH', body }),
   deposit: (id: string, body: { currency: 'JPY' | 'USD'; amount: string }, idempotencyKey: string) =>
-    request<{ account: AccountDetail }>(`/accounts/${encodeURIComponent(id)}/deposits`, { method: 'POST', body, idempotencyKey }),
+    confirmed(request<{ account: AccountDetail }>(`/accounts/${encodeURIComponent(id)}/deposits`, { method: 'POST', body, idempotencyKey }),
+      (receipt) => receipt.account?.id === id),
   ledger: (id: string) => request<{ entries: Array<Record<string, string>> }>(`/accounts/${encodeURIComponent(id)}/ledger`),
   chartPrefs: (accountId: string, instrumentId: string) =>
     request<ChartPrefs>(`/accounts/${encodeURIComponent(accountId)}/instruments/${encodeURIComponent(instrumentId)}/chart-prefs`),
@@ -111,20 +146,21 @@ export const accounts = {
   remainderEstimate: (accountId: string, instrumentId: string) =>
     request<import('./types').RemainderEstimate>(`/accounts/${encodeURIComponent(accountId)}/holdings/${encodeURIComponent(instrumentId)}/sell-remainder/estimate`),
   sellRemainder: (accountId: string, instrumentId: string, idempotencyKey: string, body: { quantity: string; price: string; expectedVersion: number }) =>
-    request<{ order: Order; fill: unknown }>(`/accounts/${encodeURIComponent(accountId)}/holdings/${encodeURIComponent(instrumentId)}/sell-remainder`, { method: 'POST', body, idempotencyKey }),
+    confirmed(request<{ order: Order; fill: unknown }>(`/accounts/${encodeURIComponent(accountId)}/holdings/${encodeURIComponent(instrumentId)}/sell-remainder`, { method: 'POST', body, idempotencyKey }),
+      (receipt) => Boolean(receipt.order?.id)),
 }
 
 export const market = {
-  search: (query: string, market?: 'JP' | 'US') =>
-    request<{ results: SearchRow[]; warning?: string }>(`/instruments/search${q({ q: query, market })}`),
+  search: (query: string, market?: 'JP' | 'US', signal?: AbortSignal) =>
+    request<{ results: SearchRow[]; warning?: string }>(`/instruments/search${q({ q: query, market })}`, { signal }),
   instrument: (id: string) =>
     request<{ instrument: Instrument; quote: Quote | null; quoteStatus?: string; companyCached: boolean }>(`/instruments/${encodeURIComponent(id)}`),
   refreshQuote: (id: string) =>
     request<{ quote: Quote }>(`/instruments/${encodeURIComponent(id)}/refresh`, { method: 'POST' }),
   bars: (id: string, range: string, interval: string, adjusted = false) =>
-    request<BarsResult>(`/instruments/${encodeURIComponent(id)}/bars${q({ range, interval, adjusted })}`),
-  company: (id: string) => request<CompanyResult>(`/instruments/${encodeURIComponent(id)}/company`),
-  events: (id: string) => request<EventsResult>(`/instruments/${encodeURIComponent(id)}/events`),
+    marketRead<BarsResult>(`/instruments/${encodeURIComponent(id)}/bars${q({ range, interval, adjusted })}`, 15000),
+  company: (id: string) => marketRead<CompanyResult>(`/instruments/${encodeURIComponent(id)}/company`, 120000),
+  events: (id: string) => marketRead<EventsResult>(`/instruments/${encodeURIComponent(id)}/events`, 120000),
   rankings: (params: { market: 'JP' | 'US'; preset: string; minPrice?: string; maxPrice?: string; minChange?: string; maxChange?: string; minVolume?: string; sector?: string; sort?: string; limit?: number }) =>
     request<RankingResult>(`/markets/rankings${q(params)}`),
   watchlist: () => request<{ items: WatchRow[] }>('/watchlist'),
@@ -132,18 +168,31 @@ export const market = {
   removeWatch: (instrumentId: string) => request<void>(`/watchlist/${encodeURIComponent(instrumentId)}`, { method: 'DELETE' }),
 }
 
+export const portfolio = {
+  analytics: (range: import('./types').PortfolioRange, signal?: AbortSignal) =>
+    request<import('./types').PortfolioAnalytics>(`/portfolio/analytics${q({ range })}`, { signal }),
+}
+
+function submitOrder(path: string, input: OrderInput, idempotencyKey: string): Promise<OrderResponse> {
+  return confirmed(request<OrderResponse>(path, { method: 'POST', body: input, idempotencyKey }),
+    (receipt) => Boolean(receipt.order?.id || (Array.isArray(receipt.orders) && receipt.orders.some((order) => order?.id))),
+    '注文の受付結果を確認できません')
+}
+
 export const orders = {
-  estimate: (input: OrderInput) => request<OrderEstimate>('/orders/estimate', { method: 'POST', body: input }),
-  easy: (input: OrderInput, idempotencyKey: string) => request<OrderResponse>('/orders/easy', { method: 'POST', body: input, idempotencyKey }),
-  place: (input: OrderInput, idempotencyKey: string) => request<OrderResponse>('/orders', { method: 'POST', body: input, idempotencyKey }),
-  list: (accountId: string, status?: string) => request<{ orders: Order[] }>(`/orders${q({ accountId, status })}`),
+  estimate: (input: OrderInput, signal?: AbortSignal) => request<OrderEstimate>('/orders/estimate', { method: 'POST', body: input, signal }),
+  easy: (input: OrderInput, idempotencyKey: string) => submitOrder('/orders/easy', input, idempotencyKey),
+  place: (input: OrderInput, idempotencyKey: string) => submitOrder('/orders', input, idempotencyKey),
+  list: (accountId: string, status?: string, limit?: number, beforeId?: string) => request<{ orders: Order[]; nextCursor?: string }>(`/orders${q({ accountId, status, limit, beforeId })}`),
   get: (id: string) => request<{ order: Order; fills: import('./types').Fill[] }>(`/orders/${encodeURIComponent(id)}`),
   cancel: (id: string) => request<{ order: Order }>(`/orders/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: {} }),
 }
 
 export const transfers = {
   preview: (input: TransferInput) => request<TransferPreview>('/transfers/preview', { method: 'POST', body: input }),
-  commit: (input: TransferInput, idempotencyKey: string) => request<TransferResult>('/transfers', { method: 'POST', body: input, idempotencyKey }),
+  commit: (input: TransferInput, idempotencyKey: string) =>
+    confirmed(request<TransferResult>('/transfers', { method: 'POST', body: input, idempotencyKey }),
+      (receipt) => Boolean(receipt.id)),
   list: () => request<{ transfers: TransferResult[] }>('/transfers'),
 }
 
@@ -151,7 +200,8 @@ export const conversions = {
   quote: (body: { fromCurrency: 'JPY' | 'USD'; toCurrency: 'JPY' | 'USD'; amount: string }) =>
     request<ConversionQuote>('/conversions/quote', { method: 'POST', body }),
   commit: (body: { accountId: string; fromCurrency: 'JPY' | 'USD'; toCurrency: 'JPY' | 'USD'; amount: string }, idempotencyKey: string) =>
-    request<ConversionQuote>('/conversions', { method: 'POST', body, idempotencyKey }),
+    confirmed(request<ConversionQuote>('/conversions', { method: 'POST', body, idempotencyKey }),
+      (receipt) => receipt.fromCurrency === body.fromCurrency && receipt.toCurrency === body.toCurrency && Number(receipt.fromAmount) > 0 && Number(receipt.rate) > 0),
 }
 
 export const alerts = {
@@ -176,7 +226,8 @@ export const settings = {
 }
 
 export const journal = {
-  list: (accountId?: string) => request<{ notes: JournalNote[] }>(`/journal${q({ accountId })}`),
+  list: (accountId?: string, filter?: { orderId?: string; instrumentId?: string }) =>
+    request<{ notes: JournalNote[] }>(`/journal${q({ accountId, ...filter })}`),
   add: (body: { accountId: string; instrumentId?: string; orderId?: string; body: string }) =>
     request<JournalNote>('/journal', { method: 'POST', body }),
 }
@@ -188,8 +239,9 @@ export const system = {
 
 export type StreamEvent = { type: string; data: Record<string, unknown>; at: string }
 
-export function connectEvents(onEvent: (ev: StreamEvent) => void, onStatus?: (status: 'open' | 'error') => void): () => void {
-  const source = new EventSource(`${BASE}/events`, { withCredentials: true })
+export function connectEvents(onEvent: (ev: StreamEvent) => void, onStatus?: (status: 'open' | 'error') => void, scope?: 'portfolio' | { instrument: string }): () => void {
+  const query = scope === 'portfolio' ? '?mode=portfolio'
+    : scope ? `?mode=quote&instrument=${encodeURIComponent(scope.instrument)}` : ''
   const handler = (event: MessageEvent) => {
     try {
       const parsed = JSON.parse(event.data) as StreamEvent
@@ -200,10 +252,28 @@ export function connectEvents(onEvent: (ev: StreamEvent) => void, onStatus?: (st
   }
   const types: string[] = [
     'ready', 'quote', 'order.filled', 'order.updated', 'account.updated', 'account.created',
-    'notification', 'margin.call', 'margin.liquidated', 'transfer',
+    'notification', 'notification.read', 'settings.updated', 'valuation', 'margin.call', 'margin.liquidated', 'transfer',
   ]
-  for (const t of types) source.addEventListener(t, handler)
-  source.onopen = () => onStatus?.('open')
-  source.onerror = () => onStatus?.('error')
-  return () => source.close()
+  let source: EventSource | null = null
+  const open = () => {
+    if (source) return
+    source = new EventSource(`${BASE}/events${query}`, { withCredentials: true })
+    for (const t of types) source.addEventListener(t, handler)
+    source.onopen = () => onStatus?.('open')
+    source.onerror = () => onStatus?.('error')
+  }
+  const close = () => { source?.close(); source = null }
+  // A page kept in the back/forward cache would otherwise hold its stream
+  // open; browsers allow only ~6 connections per host over HTTP/1.1, so a
+  // few cached pages starve every later request. Close on hide, reopen on show.
+  const onHide = () => close()
+  const onShow = (event: PageTransitionEvent) => { if (event.persisted) open() }
+  window.addEventListener('pagehide', onHide)
+  window.addEventListener('pageshow', onShow)
+  open()
+  return () => {
+    window.removeEventListener('pagehide', onHide)
+    window.removeEventListener('pageshow', onShow)
+    close()
+  }
 }

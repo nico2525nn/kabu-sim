@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"kabu-sim/internal/adapters/storage"
@@ -89,12 +90,21 @@ func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	orders, err := s.svc.Orders(r.Context(), info.User.ID, accountID, statuses)
+	limit := 200
+	if value := r.URL.Query().Get("limit"); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 || n > 200 {
+			writeErr(w, r, storage.Err("VALIDATION", "limit must be between 1 and 200", 400))
+			return
+		}
+		limit = n
+	}
+	orders, next, err := s.svc.Orders(r.Context(), info.User.ID, accountID, statuses, limit, r.URL.Query().Get("beforeId"))
 	if err != nil {
 		writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"orders": orders})
+	writeJSON(w, 200, map[string]any{"orders": orders, "nextCursor": next})
 }
 
 func (s *Server) handleOrder(w http.ResponseWriter, r *http.Request) {

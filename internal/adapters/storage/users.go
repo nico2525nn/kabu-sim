@@ -204,9 +204,15 @@ func (s *Store) UpdatePassword(ctx context.Context, userID, hash string) error {
 }
 
 func (s *Store) Settings(ctx context.Context, userID string) (Settings, error) {
+	return readSettings(ctx, s.DB, userID)
+}
+
+func readSettings(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, userID string) (Settings, error) {
 	var x Settings
 	var updated, notif string
-	err := s.DB.QueryRowContext(ctx, `SELECT user_id,density,notifications_json,daily_summary,timezone,updated_at FROM user_settings WHERE user_id=?`, userID).
+	err := db.QueryRowContext(ctx, `SELECT user_id,density,notifications_json,daily_summary,timezone,updated_at FROM user_settings WHERE user_id=?`, userID).
 		Scan(&x.UserID, &x.Density, &notif, &x.DailySummary, &x.Timezone, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Settings{UserID: userID, Density: "BEGINNER", Notifications: map[string]any{}, Timezone: "Asia/Tokyo"}, nil
@@ -217,24 +223,50 @@ func (s *Store) Settings(ctx context.Context, userID string) (Settings, error) {
 	return x, err
 }
 
-func (s *Store) UpdateSettings(ctx context.Context, userID, density string, notifications map[string]any, daily bool, timezone string) (Settings, error) {
-	if density != "BEGINNER" && density != "DETAIL" {
+type SettingsPatch struct {
+	Density       string         `json:"density"`
+	Notifications map[string]any `json:"notifications"`
+	DailySummary  *bool          `json:"dailySummary"`
+	Timezone      string         `json:"timezone"`
+}
+
+func (s *Store) UpdateSettings(ctx context.Context, userID string, patch SettingsPatch) (Settings, error) {
+	if patch.Density != "" && patch.Density != "BEGINNER" && patch.Density != "DETAIL" {
 		return Settings{}, Err("VALIDATION", "density must be BEGINNER or DETAIL", 400)
 	}
-	if timezone == "" {
-		timezone = "Asia/Tokyo"
+	if patch.Timezone != "" {
+		if _, err := time.LoadLocation(patch.Timezone); err != nil {
+			return Settings{}, Err("VALIDATION", "unknown timezone", 400)
+		}
 	}
-	if _, err := time.LoadLocation(timezone); err != nil {
-		return Settings{}, Err("VALIDATION", "unknown timezone", 400)
-	}
-	nj := mustJSON(notifications)
-	now := s.now()
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO user_settings(user_id,density,notifications_json,daily_summary,timezone,updated_at)
-		VALUES(?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET density=excluded.density,notifications_json=excluded.notifications_json,
-		daily_summary=excluded.daily_summary,timezone=excluded.timezone,updated_at=excluded.updated_at`,
-		userID, density, nj, boolInt(daily), timezone, fmtTime(now))
-	if err != nil {
-		return Settings{}, err
-	}
-	return Settings{UserID: userID, Density: density, Notifications: notifications, DailySummary: daily, Timezone: timezone, UpdatedAt: now}, nil
+	var settings Settings
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		current, err := readSettings(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if patch.Density != "" {
+			current.Density = patch.Density
+		}
+		if patch.Timezone != "" {
+			current.Timezone = patch.Timezone
+		}
+		if patch.DailySummary != nil {
+			current.DailySummary = *patch.DailySummary
+		}
+		if current.Notifications == nil {
+			current.Notifications = make(map[string]any)
+		}
+		for key, value := range patch.Notifications {
+			current.Notifications[key] = value
+		}
+		current.UpdatedAt = s.now()
+		_, err = tx.ExecContext(ctx, `INSERT INTO user_settings(user_id,density,notifications_json,daily_summary,timezone,updated_at)
+			VALUES(?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET density=excluded.density,notifications_json=excluded.notifications_json,
+			daily_summary=excluded.daily_summary,timezone=excluded.timezone,updated_at=excluded.updated_at`,
+			userID, current.Density, mustJSON(current.Notifications), boolInt(current.DailySummary), current.Timezone, fmtTime(current.UpdatedAt))
+		settings = current
+		return err
+	})
+	return settings, err
 }

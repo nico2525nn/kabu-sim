@@ -6,6 +6,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OrderResponseTest {
+ @Test fun previouslyStoredPendingReceiptWithNullFillsKeepsItsOrder() {
+  val data = Gson().fromJson("""{"orders":[{"id":"pending-order","status":"PENDING"}],"fills":null}""", OrderData::class.java)
+  assertEquals("pending-order", data.orders.single().id)
+  assertEquals("PENDING", data.orders.single().status)
+  assertTrue(data.fills.isEmpty())
+ }
+
  @Test fun actualFullWireResponseUsesOrdersArrayOnly() {
   val json = requireNotNull(javaClass.classLoader?.getResourceAsStream("full-order-response.json"))
       .bufferedReader().use { it.readText() }

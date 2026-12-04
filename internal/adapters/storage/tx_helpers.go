@@ -12,14 +12,10 @@ import (
 
 func (s *Store) InstrumentTx(ctx context.Context, tx *sql.Tx, id string) (Instrument, error) {
 	var in Instrument
-	var lot, updated string
-	var active int
-	err := tx.QueryRowContext(ctx, `SELECT id,market,exchange,local_symbol,provider_symbol,name,currency,quote_type,lot_size,active,updated_at
-		FROM instruments WHERE id=?`, id).Scan(&in.ID, &in.Market, &in.Exchange, &in.LocalSymbol, &in.ProviderSymbol, &in.Name, &in.Currency, &in.QuoteType, &lot, &active, &updated)
+	err := scanInstrument(tx.QueryRowContext(ctx, `SELECT `+instrumentCols+` FROM instruments WHERE id=?`, id), &in)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Instrument{}, ErrNotFound
 	}
-	in.LotSize, in.LotSizeS, in.Active, in.UpdatedAt = dec(lot), lot, active == 1, parseTime(updated)
 	return in, err
 }
 

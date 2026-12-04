@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { OrderTicket } from './OrderTicket'
 import * as api from '../api'
@@ -37,7 +37,7 @@ it('remainder confirmation must not retarget to a different account',async()=>{
  vi.spyOn(api.accounts,'remainderEstimate').mockResolvedValue({accountId:'acc1',instrumentId:'JP:7203',quantity:'0.2',price:'100',amountJpy:'20',feesNative:'0',currency:'JPY',proceedsJpy:'20',canSubmit:true,reasons:[],expectedVersion:1} as never)
  const send=vi.spyOn(api.accounts,'sellRemainder').mockResolvedValue({} as never)
  render(<MemoryRouter initialEntries={['/accounts/acc1']}><SwitchAccount/><Routes><Route path="/accounts/:accountId" element={<AccountPage/>}/></Routes></MemoryRouter>)
- fireEvent.click(await screen.findByRole('button',{name:'端株'}))
+ fireEvent.click(await within(await screen.findByRole('table')).findByRole('button',{name:'端株を売却'}))
  await screen.findByRole('dialog',{name:'端株を売却'})
  fireEvent.click(screen.getByRole('button',{name:'Switch B'}))
  await screen.findByRole('heading',{name:'Other'})
@@ -48,17 +48,20 @@ it('remainder confirmation must not retarget to a different account',async()=>{
 })
 it('an in-flight FX quote must not become executable after changing amount',async()=>{
  let resolve!: (v:never)=>void
- vi.spyOn(api.conversions,'quote').mockImplementation(()=>new Promise(r=>{resolve=r}))
+ const quoteRequest = vi.spyOn(api.conversions,'quote').mockImplementation(()=>new Promise(r=>{resolve=r}))
  const send=vi.spyOn(api.conversions,'commit').mockResolvedValue({} as never)
  render(<MemoryRouter initialEntries={['/accounts/acc1']}><Routes><Route path="/accounts/:accountId" element={<AccountPage/>}/></Routes></MemoryRouter>)
  fireEvent.click(await screen.findByRole('button',{name:'両替'}))
  const dialog=screen.getByRole('dialog',{name:'両替'})
  fireEvent.click(within(dialog).getByRole('button',{name:'確認'}))
  fireEvent.change(within(dialog).getByDisplayValue('10000'),{target:{value:'20000'}})
- resolve({toAmount:'66.55',toCurrency:'USD',rate:'150.25',spreadJpy:'16.64'} as never)
- await screen.findByText('確定対象')
- const confirm=screen.queryByRole('button',{name:'両替する'})
- if(confirm) fireEvent.click(confirm)
- await new Promise(r=>setTimeout(r,10))
+ await act(async () => resolve({toAmount:'66.55',toCurrency:'USD',rate:'150.25',spreadJpy:'16.64'} as never))
+ expect(within(dialog).queryByText('確定対象')).toBeNull()
+ expect(within(dialog).queryByRole('button',{name:'両替する'})).toBeNull()
  expect(send).not.toHaveBeenCalled()
+ fireEvent.click(within(dialog).getByRole('button',{name:'確認'}))
+ expect(quoteRequest).toHaveBeenLastCalledWith({fromCurrency:'JPY',toCurrency:'USD',amount:'20000'})
+ await act(async () => resolve({toAmount:'133.11',toCurrency:'USD',rate:'150.25',spreadJpy:'33.27'} as never))
+ fireEvent.click(await screen.findByRole('button',{name:'両替する'}))
+ await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({accountId:'acc1',amount:'20000'}),expect.any(String)))
 })

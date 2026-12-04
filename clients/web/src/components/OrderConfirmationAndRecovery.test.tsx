@@ -38,7 +38,7 @@ it('switching account during review cannot reuse A estimate to execute B', async
  await waitFor(()=>expect(screen.getByRole('button',{name:'確認へ'})).toBeEnabled());
  fireEvent.click(screen.getByRole('button',{name:'確認へ'}));
  view.rerender(<OrderTicket {...props} account={{...account,id:'accB',name:'Account B',version:2}}/>);
- const confirm=screen.queryByRole('button',{name:'確定'});
+ const confirm=screen.queryByRole('button',{name:/注文を確定$/});
  if(confirm && !confirm.hasAttribute('disabled')) fireEvent.click(confirm);
  await new Promise(r=>setTimeout(r,10));
  expect(send).not.toHaveBeenCalled();
@@ -50,7 +50,7 @@ it('changing account mode during review must invalidate old easy confirmation', 
  await waitFor(()=>expect(screen.getByRole('button',{name:'確認へ'})).toBeEnabled());
  fireEvent.click(screen.getByRole('button',{name:'確認へ'}));
  view.rerender(<OrderTicket {...props} account={{...account,mode:'FULL',version:2}}/>);
- const confirm=screen.queryByRole('button',{name:'確定'});
+ const confirm=screen.queryByRole('button',{name:/注文を確定$/});
  if(confirm && !confirm.hasAttribute('disabled')) fireEvent.click(confirm);
  await new Promise(r=>setTimeout(r,10));
  expect(send).not.toHaveBeenCalled();
@@ -66,11 +66,11 @@ it('uncertain order key survives account-version refresh', async () => {
  const props={open:true,onClose:()=>undefined,account,detail,instrument,quote,onDone:()=>undefined};
  const view=render(<OrderTicket {...props}/>);
  await waitFor(()=>expect(screen.getByRole('button',{name:'確認へ'})).toBeEnabled());
- fireEvent.click(screen.getByRole('button',{name:'確認へ'})); fireEvent.click(screen.getByRole('button',{name:'確定'}));
+ fireEvent.click(screen.getByRole('button',{name:'確認へ'})); fireEvent.click(screen.getByRole('button',{name:/注文を確定$/}));
  await screen.findByText('response lost after commit');
  const first=send.mock.calls[0];
  view.rerender(<OrderTicket {...props} account={{...account,version:2}}/>);
- fireEvent.click(screen.getByRole('button',{name:'確定'}));
+ fireEvent.click(screen.getByRole('button',{name:'同じ注文を再送'}));
  await waitFor(()=>expect(send).toHaveBeenCalledTimes(2));
  expect(send.mock.calls[1][1]).toBe(first[1]);
  expect(send.mock.calls[1][0]).toEqual(first[0]);

@@ -225,7 +225,7 @@ func EstimateOrder(in EstimateInput) (Estimate, error) {
 	if in.IsEasy {
 		if req.AmountJPY.LessThan(decimal.NewFromInt(1000)) && (req.Side == Buy || req.Quantity.IsZero()) {
 			out.CanSubmit = false
-			out.Reasons = append(out.Reasons, "minimum easy amount is ¥1,000")
+			out.Reasons = append(out.Reasons, "金額は1,000円からです")
 			return out, nil
 		}
 		rate := decimal.NewFromInt(1)
@@ -269,7 +269,7 @@ func EstimateOrder(in EstimateInput) (Estimate, error) {
 		}
 		if qty.IsZero() {
 			out.CanSubmit = false
-			out.Reasons = append(out.Reasons, "amount is too small for this price")
+			out.Reasons = append(out.Reasons, "この価格では注文金額が不足しています")
 			return out, nil
 		}
 	} else {
@@ -359,28 +359,28 @@ func EstimateOrder(in EstimateInput) (Estimate, error) {
 		}
 		if avail.LessThan(out.RequiredCash.Amount) {
 			out.CanSubmit = false
-			out.Reasons = append(out.Reasons, "insufficient cash for margin deposit (JPY 300,000 minimum applies)")
+			out.Reasons = append(out.Reasons, "保証金に必要な円残高が不足しています")
 		}
 	} else if req.Product == rules.Margin && req.Effect == rules.Close {
 		// No cash requirement; sellable quantity is checked below.
 		if in.AvailableQuantity.LessThan(out.Quantity) {
 			out.CanSubmit = false
-			out.Reasons = append(out.Reasons, "insufficient position quantity")
+			out.Reasons = append(out.Reasons, "返済できる建玉数量を超えています")
 		}
 	} else if req.Side == Buy {
 		if out.RequiredCash.Amount.GreaterThan(in.AvailableCash.Amount) {
 			out.CanSubmit = false
-			out.Reasons = append(out.Reasons, "insufficient cash")
+			out.Reasons = append(out.Reasons, "残高が不足しています")
 		}
 	} else {
 		if in.AvailableQuantity.LessThan(out.Quantity) {
 			out.CanSubmit = false
-			out.Reasons = append(out.Reasons, "insufficient sellable quantity")
+			out.Reasons = append(out.Reasons, "売却できる数量を超えています")
 		}
 	}
 	if req.Product == rules.Margin && req.Effect == rules.Open && req.Mode == rules.Easy {
 		out.CanSubmit = false
-		out.Reasons = append(out.Reasons, "easy mode blocks new margin positions")
+		out.Reasons = append(out.Reasons, "かんたん口座では新規の信用注文はできません")
 	}
 	out.Policy = "kabu-sim-estimate/" + rules.RuleSetVersion
 	return out, nil

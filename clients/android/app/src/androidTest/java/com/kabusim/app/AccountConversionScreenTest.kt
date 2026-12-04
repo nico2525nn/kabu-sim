@@ -6,7 +6,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.navigation.compose.rememberNavController
 import androidx.test.core.app.ApplicationProvider
@@ -56,7 +59,8 @@ class AccountConversionScreenTest {
     private fun render() = compose.setContent { KabuSimTheme { AccountScreen(vm, "acc1", rememberNavController()) } }
     private fun last(text: String) { val n = compose.onAllNodesWithText(text).fetchSemanticsNodes(); compose.onAllNodesWithText(text)[n.size - 1].performClick() }
     private fun openConvert() {
-        compose.waitUntil(6_000) { compose.onAllNodesWithText("両替").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(6_000) { compose.onAllNodesWithText("総資産").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("account-content").performScrollToNode(hasText("両替"))
         compose.onAllNodesWithText("両替")[0].performClick()
         compose.waitUntil(2_000) { compose.onAllNodesWithText("確認").fetchSemanticsNodes().isNotEmpty() }
     }

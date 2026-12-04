@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -37,7 +38,8 @@ func (s *Service) RunMaintenance(ctx context.Context) MaintenanceReport {
 	}
 	for _, a := range accounts {
 		rep.AccountsChecked++
-		if err := s.Store.AccrueMarginPositions(ctx, a.ID, s.now()); err != nil {
+		accrued, err := s.Store.AccrueMarginPositionsChanged(ctx, a.ID, s.now())
+		if err != nil {
 			rep.Errors = append(rep.Errors, "accrue "+a.ID+": "+err.Error())
 		}
 		issued, cleared, forced, err := s.checkMargin(ctx, a)
@@ -52,6 +54,9 @@ func (s *Service) RunMaintenance(ctx context.Context) MaintenanceReport {
 		rep.Activated += act
 		if err != nil {
 			rep.Errors = append(rep.Errors, "orders "+a.ID+": "+err.Error())
+		}
+		if accrued || issued+cleared+forced > 0 {
+			s.PublishUser(a.UserID, "account.updated", map[string]any{"accountId": a.ID})
 		}
 	}
 	return rep
@@ -557,10 +562,17 @@ func (s *Service) maintainOrders(ctx context.Context, acc storage.Account) (expi
 	if err != nil {
 		return 0, 0, err
 	}
+	var errs []error
+	defer func() {
+		if err == nil {
+			err = errors.Join(errs...)
+		}
+	}()
 	for _, o := range orders {
 		open, _, _, _ := s.Rules.SessionAt(o.Market, s.now())
 		now := s.now()
 		if o.ExpiresAt != nil && !o.ExpiresAt.After(now) {
+			changed := false
 			err := s.Store.Tx(ctx, func(tx *sql.Tx) error {
 				fresh, err := s.Store.OrderTx(ctx, tx, o.ID)
 				if err != nil {
@@ -574,23 +586,41 @@ func (s *Service) maintainOrders(ctx context.Context, acc storage.Account) (expi
 				if err := s.Store.UpdateOrderTx(ctx, tx, &fresh, "EXPIRED", "validity elapsed"); err != nil {
 					return err
 				}
-				children, _ := s.Store.Children(ctx, tx, fresh.ID)
+				children, err := s.Store.Children(ctx, tx, fresh.ID)
+				if err != nil {
+					return err
+				}
 				for i := range children {
 					pv := children[i].Status
+					if !pv.Open() {
+						continue
+					}
 					children[i].Status = trading.Expired
-					_ = s.Store.UpdateOrderTx(ctx, tx, &children[i], "EXPIRED", "parent expired")
-					_ = s.Store.ReleaseReservationsTx(ctx, tx, children[i].ID, string(pv))
+					if err := s.Store.UpdateOrderTx(ctx, tx, &children[i], "EXPIRED", "parent expired"); err != nil {
+						return err
+					}
+					if err := s.Store.ReleaseReservationsTx(ctx, tx, children[i].ID, string(pv)); err != nil {
+						return err
+					}
 				}
+				changed = true
 				return s.Store.ReleaseReservationsTx(ctx, tx, fresh.ID, string(prev))
 			})
-			if err == nil {
+			if err != nil {
+				// One failing order must not hold back the rest of the account.
+				errs = append(errs, fmt.Errorf("expire %s: %w", o.ID, err))
+				continue
+			}
+			if changed {
 				expired++
-				s.Store.CreateNotification(ctx, acc.UserID, "ORDER_EXPIRED", "注文失効", fmt.Sprintf("%s %s の注文が失効しました", o.Symbol, o.Side),
+				s.PublishUser(acc.UserID, "order.updated", map[string]any{"orderId": o.ID, "status": "EXPIRED", "accountId": acc.ID})
+				s.Store.CreateNotification(ctx, acc.UserID, "ORDER_EXPIRED", "注文失効", fmt.Sprintf("%s（%s）の%s注文が期限切れで失効しました", s.instrumentLabel(ctx, o.InstrumentID, o.Symbol), o.Symbol, tradeVerb(o)),
 					map[string]any{"orderId": o.ID, "accountId": acc.ID})
 			}
 			continue
 		}
 		if open && o.Status == trading.Pending && (o.ParentID == "" || parentFilled(ctx, s, o.ParentID)) {
+			changed := false
 			err := s.Store.Tx(ctx, func(tx *sql.Tx) error {
 				fresh, err := s.Store.OrderTx(ctx, tx, o.ID)
 				if err != nil {
@@ -602,10 +632,16 @@ func (s *Service) maintainOrders(ctx context.Context, acc storage.Account) (expi
 				t := s.now()
 				fresh.Status = trading.Active
 				fresh.ActivatedAt = &t
+				changed = true
 				return s.Store.UpdateOrderTx(ctx, tx, &fresh, "ACTIVATED", "session open")
 			})
-			if err == nil {
+			if err != nil {
+				errs = append(errs, fmt.Errorf("activate %s: %w", o.ID, err))
+				continue
+			}
+			if changed {
 				activated++
+				s.PublishUser(acc.UserID, "order.updated", map[string]any{"orderId": o.ID, "status": "ACTIVE", "accountId": acc.ID})
 			}
 		}
 	}

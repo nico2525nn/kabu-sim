@@ -33,13 +33,15 @@ beforeEach(()=>{vi.spyOn(api.accounts,'get').mockResolvedValue(detail);vi.spyOn(
 it('confirmation identity change invalidates instead of retargeting frozen A',async()=>{
  const send=vi.spyOn(api.orders,'easy').mockResolvedValue({order:{id:'o',status:'FILLED'} as never});const p={open:true,onClose:()=>undefined,account,detail,instrument,quote,onDone:()=>undefined};const v=render(<OrderTicket {...p}/>);
  await waitFor(()=>expect(screen.getByRole('button',{name:'確認へ'})).toBeEnabled());fireEvent.click(screen.getByRole('button',{name:'確認へ'}));
- await waitFor(()=>expect(screen.getByRole('button',{name:'確定'})).toBeInTheDocument());
+ await waitFor(()=>expect(screen.getByRole('button',{name:/注文を確定$/})).toBeInTheDocument());
  v.rerender(<OrderTicket {...p} account={{...account,id:'accB',name:'Account B',mode:'FULL'}}/>);
- await waitFor(()=>expect(screen.queryByRole('button',{name:'確定'})).not.toBeInTheDocument());
+ await waitFor(()=>expect(screen.queryByRole('button',{name:/注文を確定$/})).not.toBeInTheDocument());
  expect(send).not.toHaveBeenCalled();
  // The old A command/key remains durable for resolution, but cannot be
- // submitted against B just by relabelling the review.
- expect(screen.queryByText('Account B')).not.toBeInTheDocument()
+ // submitted against B just by relabelling the review: the review is gone,
+ // and B only appears as the account of a fresh, unconfirmed form.
+ expect(screen.queryByText('注文確認')).not.toBeInTheDocument()
+ expect(screen.getByRole('dialog',{name:'注文'})).toHaveTextContent('Account B')
 })
 it('a late quote after amount edit must not execute the old amount',async()=>{
  let done!:(x:any)=>void;vi.spyOn(api.conversions,'quote').mockImplementation(()=>new Promise(r=>{done=r}));const send=vi.spyOn(api.conversions,'commit').mockResolvedValue({} as never);

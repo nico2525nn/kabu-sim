@@ -43,7 +43,7 @@ it('selectable GTD must provide a deadline to public serializer', async () => {
  fireEvent.change(screen.getByLabelText('期限'),{target:{value:deadline}})
  await waitFor(()=>expect(screen.getByRole('button',{name:'確認へ'})).toBeEnabled())
  fireEvent.click(screen.getByRole('button',{name:'確認へ'}))
- fireEvent.click(screen.getByRole('button',{name:'確定'}))
+ fireEvent.click(screen.getByRole('button',{name:/注文を確定$/}))
  await screen.findByText(/GTD requires validUntil/)
  const sent=JSON.parse(fetcher.mock.calls[0][1].body)
  expect(sent.tif).toBe('GTD')
@@ -59,7 +59,16 @@ it('five journal scopes resend stored intent with original key through real fetc
   ['transfer',{command:{fromAccountId:'A',toAccountId:'B',cash:[{currency:'USD',amount:'1.0001'}]}},'/api/v1/transfers',{fromAccountId:'A',toAccountId:'B',cash:[{currency:'USD',amount:'1.0001'}]}],
   ['order',{accountId:'A',instrumentId:'US:AAPL',side:'SELL',type:'easy',sellAll:true,settlementCurrency:'USD',expectedVersion:7},'/api/v1/orders/easy',{accountId:'A',instrumentId:'US:AAPL',side:'SELL',type:'easy',sellAll:true,settlementCurrency:'USD',expectedVersion:7}],
  ] as const
- const fetcher=vi.fn().mockImplementation(async()=>new Response('{}',{status:200}));vi.stubGlobal('fetch',fetcher)
+ const receipts: Record<string, object> = {
+   deposit: { account: { id: 'A' } },
+   convert: { fromCurrency: 'JPY', toCurrency: 'USD', fromAmount: '12345', rate: '150.25' },
+   remainder: { order: { id: 'accepted' } },
+   transfer: { id: 'accepted' },
+   order: { order: { id: 'accepted' } },
+ }
+ const fetcher=vi.fn()
+ for (const [scope] of rows) fetcher.mockImplementationOnce(async () => new Response(JSON.stringify(receipts[scope]), { status: 200 }))
+ vi.stubGlobal('fetch',fetcher)
  for (const [scope,payload,url,body] of rows) {
   const op=beginOperation(scope,'A',payload,7);markOperationUnknown(op)
   const stored=listUnresolved('A').find(x=>x.scope===scope)!
