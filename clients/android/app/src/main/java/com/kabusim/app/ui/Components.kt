@@ -44,6 +44,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -266,20 +267,24 @@ fun <T> GroupedList(
 @Composable
 fun HeroFigure(label: String, value: String, modifier: Modifier = Modifier, sub: (@Composable () -> Unit)? = null) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(label, style = MaterialTheme.typography.labelLarge, color = mutedContent())
         Text(value, style = MaterialTheme.typography.displaySmallEmphasized, maxLines = 1)
         sub?.invoke()
     }
 }
+
+/** Secondary text that stays readable on whatever container it sits on (e.g. the primaryContainer hero card). */
+@Composable
+private fun mutedContent(): Color = LocalContentColor.current.copy(alpha = 0.74f)
 
 /** Small labelled figure for KPI rows. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun Figure(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color = Color.Unspecified, sub: String? = null) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = mutedContent(), maxLines = 1)
         Text(value, style = MaterialTheme.typography.titleMediumEmphasized, color = valueColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = mutedContent(), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
