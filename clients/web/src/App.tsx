@@ -129,8 +129,8 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 }
 function PublicOnly({ children }: { children: React.ReactNode }) {
   const { user, booting } = useApp()
-  if (booting) return <div className="boot">kabu-sim</div>
   const location = useLocation()
+  if (booting) return <div className="boot">kabu-sim</div>
   if (user) return <Navigate to={returnPath(location.state)} replace />
   return <>{children}</>
 }

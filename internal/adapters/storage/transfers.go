@@ -80,7 +80,7 @@ func (s *Store) transfer(ctx context.Context, in TransferInput, meta *IdemComman
 				return err
 			} else if ok {
 				if rec.RequestHash != meta.Hash {
-					return Err("IDEMPOTENCY_CONFLICT", "same key with different request", 409)
+					return Err("IDEMPOTENCY_CONFLICT", "同じ操作キーで別の内容が送信されました。画面を更新してからやり直してください", 409)
 				}
 				if err := unmarshalJSON(rec.ResponseBody, &result); err != nil {
 					return err

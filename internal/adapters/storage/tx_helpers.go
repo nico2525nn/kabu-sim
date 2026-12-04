@@ -30,7 +30,7 @@ func (s *Store) FXRateTx(ctx context.Context, tx *sql.Tx) (decimal.Decimal, erro
 	}
 	d := dec(p)
 	if !d.IsPositive() {
-		return decimal.Zero, Err("FX_UNAVAILABLE", "USD/JPY is invalid", 503)
+		return decimal.Zero, Err("FX_UNAVAILABLE", "為替レートを確認できません。しばらくしてからやり直してください", 503)
 	}
 	return d, nil
 }

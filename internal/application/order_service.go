@@ -202,7 +202,7 @@ func (s *Service) buildEstimate(ctx context.Context, userID string, in OrderInpu
 		}
 	}
 	if instrument.Currency == money.JPY && settle != money.JPY {
-		return estimateContext{}, storage.Err("VALIDATION", "JP instruments settle in JPY", 400)
+		return estimateContext{}, storage.Err("VALIDATION", "日本株は円で決済します", 400)
 	}
 	if source == "easy" && acc.Mode != rules.Easy {
 		return estimateContext{}, storage.Err("MODE_BLOCKED", "かんたん注文はかんたん口座でのみ利用できます", 409)
@@ -510,7 +510,7 @@ func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, m
 	}
 	decodeReceipt := func(rec storage.IdempotencyRecord) (receipt, error) {
 		if rec.RequestHash != meta.Hash {
-			return receipt{}, storage.Err("IDEMPOTENCY_CONFLICT", "same key with different request", 409)
+			return receipt{}, storage.Err("IDEMPOTENCY_CONFLICT", "同じ操作キーで別の内容が送信されました。画面を更新してからやり直してください", 409)
 		}
 		var cached receipt
 		err := json.Unmarshal([]byte(rec.ResponseBody), &cached)

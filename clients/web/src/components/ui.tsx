@@ -92,7 +92,7 @@ export function normalizeNumberText(value: string): string {
   return value
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/[．。]/g, '.')
-    .replace(/[－ー−]/g, '-')
+    .replace(/[－ー−‐]/g, '-')
     .replace(/[,，\s　]/g, '')
 }
 

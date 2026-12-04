@@ -236,7 +236,7 @@ func (s *Store) UpdateSettings(ctx context.Context, userID string, patch Setting
 	}
 	if patch.Timezone != "" {
 		if _, err := time.LoadLocation(patch.Timezone); err != nil {
-			return Settings{}, Err("VALIDATION", "unknown timezone", 400)
+			return Settings{}, Err("VALIDATION", "タイムゾーンを確認してください", 400)
 		}
 	}
 	var settings Settings

@@ -49,7 +49,9 @@ export function NotificationsPage() {
   const all = [...notifications, ...older.filter((o) => !notifications.some((n) => n.id === o.id))]
   const list = all.filter((n) => filter === 'all' || !n.readAt)
   const loadMore = async () => {
-    const last = list[list.length - 1]
+    // Page from the oldest notification seen in either filter: the unread view may be empty
+    // even though older unread notifications are still on the server.
+    const last = all[all.length - 1]
     if (!last) { setHasMore(false); return }
     setBusy(true); setError(null)
     try {
@@ -84,7 +86,7 @@ export function NotificationsPage() {
           return target ? <Link key={n.id} to={target} onClick={() => void mark(n.id)} className={`notification-row ${n.readAt ? '' : 'unread'}`}>{body}</Link>
             : <button type="button" key={n.id} className={`notification-row ${n.readAt ? '' : 'unread'}`} onClick={() => void mark(n.id)}>{body}</button>
         })}</div> : <Empty>{filter === 'unread' ? '未読の通知はありません' : '通知はありません'}</Empty>}
-        {list.length && hasMore ? <div className="pager"><Button variant="secondary" onClick={() => void loadMore()} disabled={busy}>さらに読み込む</Button></div> : null}
+        {all.length && hasMore ? <div className="pager"><Button variant="secondary" onClick={() => void loadMore()} disabled={busy}>さらに読み込む</Button></div> : null}
       </section>
     </div>
   )

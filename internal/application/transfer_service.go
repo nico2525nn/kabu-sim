@@ -33,11 +33,14 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 	total := decimal.Zero
 	items := []map[string]any{}
 	warnings := []string{}
+	requested := map[money.Currency]decimal.Decimal{}
 	for _, c := range in.Cash {
 		amt := dec(c.Amount)
 		if amt.IsPositive() && c.Currency.Valid() {
 			// Same limit the commit enforces, so confirmation never promises a transfer that will be refused.
-			if avail, err := s.Store.AvailableCash(ctx, in.FromAccountID, c.Currency); err == nil && amt.GreaterThan(avail) {
+			// Rows in the same currency draw on one balance, so compare their running total.
+			requested[c.Currency] = requested[c.Currency].Add(amt)
+			if avail, err := s.Store.AvailableCash(ctx, in.FromAccountID, c.Currency); err == nil && requested[c.Currency].GreaterThan(avail) {
 				return TransferPreview{CanSubmit: false, Warnings: []string{"移行可能な現金が不足しています"}}, nil
 			}
 			v := amt

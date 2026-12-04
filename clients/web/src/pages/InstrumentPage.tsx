@@ -163,7 +163,8 @@ function InstrumentDetails({ instrumentId }: { instrumentId: string }) {
   const ccy = instrument.currency
   // Cash that new orders can actually use: balance minus what open orders already reserve.
   const spendable = (currency: 'JPY' | 'USD') => {
-    const balance = selectedAccount?.cash.find((c) => c.currency === currency)
+    // Read balance and reservations from the same snapshot when the detail is loaded.
+    const balance = (scopedDetail ?? selectedAccount)?.cash.find((c) => c.currency === currency)
     if (!balance) return null
     const reserved = scopedDetail ? Number(currency === 'JPY' ? scopedDetail.reservedCashJpy : scopedDetail.reservedCashUsd ?? 0) || 0 : 0
     return Math.max(0, Number(balance.amount) - reserved)

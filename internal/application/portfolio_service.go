@@ -437,7 +437,7 @@ func (s *Service) DepositWithKey(ctx context.Context, userID, accountID string, 
 	}
 	rec, ok, err := s.Store.Idempotency(ctx, userID, key)
 	if err != nil || !ok {
-		return AccountSummary{}, storage.Err("IDEMPOTENCY_NOT_FOUND", "deposit response is unavailable", 500)
+		return AccountSummary{}, storage.Err("IDEMPOTENCY_NOT_FOUND", "入金結果を確認できません。口座を更新して確認してください", 500)
 	}
 	var wrapped struct {
 		Account AccountSummary `json:"account"`

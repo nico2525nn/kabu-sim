@@ -54,7 +54,7 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 		return view, nil, nil, storage.Err("VALIDATION", "期限を指定してください", 400)
 	}
 	if ec.req.TIF == trading.Day && expiry == nil {
-		return view, nil, nil, storage.Err("VALIDATION", "could not determine session close", 400)
+		return view, nil, nil, storage.Err("VALIDATION", "取引時間を判定できません", 400)
 	}
 	status := trading.Pending
 	if ec.marketOpen {
@@ -72,7 +72,7 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 				return err
 			} else if ok {
 				if rec.RequestHash != meta.Hash {
-					return storage.Err("IDEMPOTENCY_CONFLICT", "same key with different request", 409)
+					return storage.Err("IDEMPOTENCY_CONFLICT", "同じ操作キーで別の内容が送信されました。画面を更新してからやり直してください", 409)
 				}
 				var cached struct {
 					Estimate OrderEstimate   `json:"estimate"`
@@ -1237,7 +1237,7 @@ func (s *Service) sellRemainder(ctx context.Context, userID, accountID, instrume
 			return storage.Order{}, storage.Fill{}, err
 		} else if ok {
 			if rec.RequestHash != meta.Hash {
-				return storage.Order{}, storage.Fill{}, storage.Err("IDEMPOTENCY_CONFLICT", "same key with different request", 409)
+				return storage.Order{}, storage.Fill{}, storage.Err("IDEMPOTENCY_CONFLICT", "同じ操作キーで別の内容が送信されました。画面を更新してからやり直してください", 409)
 			}
 			var cached struct {
 				Order storage.Order `json:"order"`
@@ -1321,7 +1321,7 @@ func (s *Service) sellRemainder(ctx context.Context, userID, accountID, instrume
 				return err
 			} else if ok {
 				if rec.RequestHash != meta.Hash {
-					return storage.Err("IDEMPOTENCY_CONFLICT", "same key with different request", 409)
+					return storage.Err("IDEMPOTENCY_CONFLICT", "同じ操作キーで別の内容が送信されました。画面を更新してからやり直してください", 409)
 				}
 				var cached struct {
 					Order storage.Order `json:"order"`

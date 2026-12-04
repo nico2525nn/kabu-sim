@@ -269,11 +269,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     // A session revoked elsewhere or expired: drop cached account data and let the
     // route guard send the viewer to the login screen instead of showing stale figures.
-    onSessionExpired(() => {
-      if (!viewer.current) return
-      ++sessionEpoch.current
-      clearSession()
-      showToast('ログインの有効期限が切れました。もう一度ログインしてください')
+    onSessionExpired({
+      generation: () => sessionEpoch.current,
+      expired: (generation) => {
+        if (!viewer.current || generation !== sessionEpoch.current) return
+        ++sessionEpoch.current
+        clearSession()
+        showToast('ログインの有効期限が切れました。もう一度ログインしてください')
+      },
     })
     return () => onSessionExpired(null)
   }, [clearSession, showToast])

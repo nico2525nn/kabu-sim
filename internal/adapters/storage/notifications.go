@@ -37,11 +37,11 @@ type Notification struct {
 
 func (s *Store) CreateAlert(ctx context.Context, userID, instrumentID, symbol, condition, price string) (Alert, error) {
 	if condition != "ABOVE" && condition != "BELOW" {
-		return Alert{}, Err("VALIDATION", "condition must be ABOVE or BELOW", 400)
+		return Alert{}, Err("VALIDATION", "アラートの条件を選んでください", 400)
 	}
 	d := dec(price)
 	if !d.IsPositive() {
-		return Alert{}, Err("VALIDATION", "alert price must be positive", 400)
+		return Alert{}, Err("VALIDATION", "アラート価格は0より大きい値にしてください", 400)
 	}
 	now := s.now()
 	a := Alert{ID: NewID("alr"), UserID: userID, InstrumentID: instrumentID, Symbol: symbol, Condition: condition, Price: d, PriceS: d.String(), Enabled: true, CreatedAt: now}

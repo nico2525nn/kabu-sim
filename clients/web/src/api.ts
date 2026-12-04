@@ -57,12 +57,18 @@ export function userMessage(status: number, message: string | undefined): string
   return '通信できません'
 }
 
-let sessionExpiredHandler: (() => void) | null = null
-/** Registered by the app state so any request that finds the session gone signs the viewer out. */
-export function onSessionExpired(handler: (() => void) | null): void { sessionExpiredHandler = handler }
+type SessionWatch = { generation: () => number; expired: (generation: number) => void }
+let sessionWatch: SessionWatch | null = null
+/**
+ * Registered by the app state so any request that finds the session gone signs the viewer out.
+ * Each request remembers the session generation it was sent under, so a late 401 from a session
+ * that was already replaced (logout, re-login) cannot clear the new one.
+ */
+export function onSessionExpired(watch: SessionWatch | null): void { sessionWatch = watch }
 
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const method = opts.method ?? 'GET'
+  const generation = sessionWatch?.generation()
   const headers: Record<string, string> = {
     Accept: 'application/json',
     'X-Requested-With': 'kabu-sim',
@@ -85,7 +91,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   if (!response.ok) {
     const body = (data ?? {}) as ApiErrorBody
     const code = body.error?.code ?? 'HTTP_ERROR'
-    if (response.status === 401 && code === 'UNAUTHENTICATED' && !path.startsWith('/auth/')) sessionExpiredHandler?.()
+    if (response.status === 401 && code === 'UNAUTHENTICATED' && !path.startsWith('/auth/') && generation !== undefined) sessionWatch?.expired(generation)
     throw new ApiError(
       response.status,
       code,

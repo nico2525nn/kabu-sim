@@ -199,7 +199,7 @@ class ApiClient(
                 val raw = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     var code = "HTTP_${response.code}"
-                    var message = "通信できません"
+                    var message = ""
                     try {
                         val obj = JsonParser.parseString(raw).asJsonObject
                         val err = obj.getAsJsonObject("error")
@@ -258,6 +258,7 @@ internal fun userMessage(status: Int, message: String): String {
         status == 403 -> "この操作は許可されていません"
         status == 404 -> "見つかりません。サーバーが古い場合は更新してください"
         status == 409 -> "状態が変わりました。更新してからやり直してください"
+        status == 429 -> "操作が多すぎます。少し待ってからやり直してください"
         status in 400..499 -> "入力内容を確認してください"
         status >= 500 -> "サーバーで問題が発生しました。しばらくしてからやり直してください"
         else -> "通信できません"

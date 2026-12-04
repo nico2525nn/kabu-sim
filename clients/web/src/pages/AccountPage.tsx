@@ -19,7 +19,7 @@ export function AccountPage() {
 
 function AccountDetails({ accountId }: { accountId: string }) {
   const navigate = useNavigate()
-  const { selectAccount, refreshAccounts, settings, accounts } = useApp()
+  const { selectAccount, refreshAccounts, settings, accounts, showToast } = useApp()
   const summary = accounts?.find((account) => account.id === accountId)
   const refreshKey = summary ? JSON.stringify(summary) : undefined
   const { data, loading, error, reload } = useResource(() => accountsApi.get(accountId), [accountId], refreshKey)
@@ -64,7 +64,6 @@ function AccountDetails({ accountId }: { accountId: string }) {
   }
   // The four dialogs share one error slot; a message from one must not greet the next.
   const remainderOpen = remainder !== null
-  useEffect(() => { setActionError(null) }, [depositOpen, modeOpen, convertOpen, remainderOpen])
   const isDetail = settings?.density === 'DETAIL'
   const deposit = async () => {
     setBusy(true); setActionError(null)
@@ -96,7 +95,7 @@ function AccountDetails({ accountId }: { accountId: string }) {
     try {
       const est = await accountsApi.remainderEstimate(accountId, instrumentId)
       setRemainder(instrumentId); setRemainderEstimate(est)
-    } catch (err) { setActionError(err instanceof Error ? err.message : '端株を確認できません') }
+    } catch (err) { showToast(err instanceof Error ? err.message : '端株を確認できません') } // no dialog is open yet to show it
     finally { setBusy(false) }
   }
 
@@ -135,10 +134,10 @@ function AccountDetails({ accountId }: { accountId: string }) {
         badges={<span className="badge brand">{modeLabel(detail.mode)}</span>}
         meta={<><span>評価 {formatTime(detail.valuation.asOf)}</span>{detail.valuation.fxRate ? <span>USD/JPY {detail.valuation.fxRate}</span> : null}</>}
         actions={<div className="toolbar" role="toolbar" aria-label="口座の操作">
-          <FButton appearance="subtle" icon={<MoneyRegular />} onClick={() => setDepositOpen(true)}>入金</FButton>
-          <FButton appearance="subtle" icon={<ArrowSwapRegular />} onClick={() => setConvertOpen(true)}>両替</FButton>
+          <FButton appearance="subtle" icon={<MoneyRegular />} onClick={() => { setActionError(null); setDepositOpen(true) }}>入金</FButton>
+          <FButton appearance="subtle" icon={<ArrowSwapRegular />} onClick={() => { setActionError(null); setConvertOpen(true) }}>両替</FButton>
           <FButton appearance="subtle" icon={<ArrowExportLtrRegular />} onClick={() => navigate(`/accounts/${accountId}/transfer`)}>移行</FButton>
-          <FButton appearance="subtle" icon={<OptionsRegular />} onClick={() => setModeOpen(true)}>モード</FButton>
+          <FButton appearance="subtle" icon={<OptionsRegular />} onClick={() => { setActionError(null); setModeOpen(true) }}>モード</FButton>
           <span className="toolbar-sep" aria-hidden="true" />
           <FButton appearance="subtle" icon={<NotebookRegular />} onClick={() => navigate('/journal')}>メモ</FButton>
         </div>}

@@ -138,7 +138,7 @@ func (s *Service) ConvertQuote(ctx context.Context, from, to money.Currency, amo
 		converted = amount.Mul(rate).Round(0)
 		spread = amount.Mul(fx.Sub(rate)).Round(0)
 	} else {
-		return ConversionQuote{}, storage.Err("VALIDATION", "unsupported conversion pair", 400)
+		return ConversionQuote{}, storage.Err("VALIDATION", "この通貨の組み合わせは両替できません", 400)
 	}
 	if !converted.IsPositive() {
 		return ConversionQuote{}, storage.Err("VALIDATION", "受取額が通貨の最小単位を下回ります", 400)
@@ -172,7 +172,7 @@ func (s *Service) convert(ctx context.Context, userID, accountID string, from, t
 				return err
 			} else if ok {
 				if rec.RequestHash != meta.Hash {
-					return storage.Err("IDEMPOTENCY_CONFLICT", "same key with different request", 409)
+					return storage.Err("IDEMPOTENCY_CONFLICT", "同じ操作キーで別の内容が送信されました。画面を更新してからやり直してください", 409)
 				}
 				return json.Unmarshal([]byte(rec.ResponseBody), &q)
 			}

@@ -124,7 +124,7 @@ func (s *Store) CreateAccount(ctx context.Context, userID, name string, mode rul
 		return Account{}, Err("VALIDATION", "mode must be EASY or FULL", 400)
 	}
 	if !initial.Currency.Valid() || initial.IsNegative() {
-		return Account{}, Err("VALIDATION", "invalid initial funds", 400)
+		return Account{}, Err("VALIDATION", "初期資金は0以上の半角数字で入力してください", 400)
 	}
 	if err := validateAmountCap(initial); err != nil {
 		return Account{}, err
@@ -306,7 +306,7 @@ func (s *Store) addCashTx(ctx context.Context, tx *sql.Tx, accountID string, ccy
 	}
 	next := dec(amt).Add(delta)
 	if next.Abs().GreaterThan(dec(maxFor(ccy))) {
-		return Err("AMOUNT_LIMIT", "amount exceeds the app's technical limit", 400)
+		return Err("AMOUNT_LIMIT", "金額が大きすぎます", 400)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO cash_balances(account_id,currency,amount,updated_at) VALUES(?,?,?,?)
 		ON CONFLICT(account_id,currency) DO UPDATE SET amount=excluded.amount,updated_at=excluded.updated_at`,
@@ -337,10 +337,10 @@ func maxFor(ccy money.Currency) string {
 func validateAmountCap(m money.Money) error {
 	if m.Currency == money.JPY {
 		if m.Amount.GreaterThan(dec(MaxJPYAmount)) {
-			return Err("AMOUNT_LIMIT", "amount exceeds ¥1,000,000,000,000,000", 400)
+			return Err("AMOUNT_LIMIT", "金額は1,000兆円以下にしてください", 400)
 		}
 	} else if m.Amount.GreaterThan(dec(MaxUSDAmount)) {
-		return Err("AMOUNT_LIMIT", "amount exceeds $10,000,000,000", 400)
+		return Err("AMOUNT_LIMIT", "金額は100億ドル以下にしてください", 400)
 	}
 	return nil
 }
@@ -420,7 +420,7 @@ func (s *Store) DepositIdem(ctx context.Context, userID, accountID string, amoun
 			return err
 		} else if ok {
 			if rec.RequestHash != hash {
-				return Err("IDEMPOTENCY_CONFLICT", "same key with different request", 409)
+				return Err("IDEMPOTENCY_CONFLICT", "同じ操作キーで別の内容が送信されました。画面を更新してからやり直してください", 409)
 			}
 			var direct Account
 			if err := unmarshalJSON(rec.ResponseBody, &direct); err == nil && direct.ID != "" {
@@ -1011,7 +1011,7 @@ func (s *Store) LatestFX(ctx context.Context) (decimal.Decimal, time.Time, error
 	var p, t string
 	err := s.DB.QueryRowContext(ctx, `SELECT price,market_time FROM quotes WHERE instrument_id='FX:USDJPY'`).Scan(&p, &t)
 	if errors.Is(err, sql.ErrNoRows) {
-		return decimal.Zero, time.Time{}, Err("FX_UNAVAILABLE", "USD/JPY quote is not available yet", 503)
+		return decimal.Zero, time.Time{}, Err("FX_UNAVAILABLE", "為替レートをまだ取得できていません。しばらくしてからやり直してください", 503)
 	}
 	if err != nil {
 		return decimal.Zero, time.Time{}, err
@@ -1213,7 +1213,7 @@ func (s *Store) LatestFXTx(ctx context.Context, tx *sql.Tx) (decimal.Decimal, ti
 	var p, t string
 	err := tx.QueryRowContext(ctx, `SELECT price,market_time FROM quotes WHERE instrument_id='FX:USDJPY'`).Scan(&p, &t)
 	if errors.Is(err, sql.ErrNoRows) {
-		return decimal.Zero, time.Time{}, Err("FX_UNAVAILABLE", "USD/JPY quote is not available yet", 503)
+		return decimal.Zero, time.Time{}, Err("FX_UNAVAILABLE", "為替レートをまだ取得できていません。しばらくしてからやり直してください", 503)
 	}
 	if err != nil {
 		return decimal.Zero, time.Time{}, err

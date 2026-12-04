@@ -392,7 +392,7 @@ func (s *Server) idempotent(required bool, next http.HandlerFunc) http.HandlerFu
 			return
 		}
 		if len(raw) > maxCommandBody {
-			writeErr(w, r, storage.Err("VALIDATION", "request body is too large", http.StatusRequestEntityTooLarge))
+			writeErr(w, r, storage.Err("VALIDATION", "送信内容が大きすぎます", http.StatusRequestEntityTooLarge))
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(raw))
@@ -403,7 +403,7 @@ func (s *Server) idempotent(required bool, next http.HandlerFunc) http.HandlerFu
 		defer lock.Unlock()
 		if rec, ok, err := s.store.Idempotency(r.Context(), info.User.ID, key); err == nil && ok {
 			if rec.RequestHash != hash {
-				writeErr(w, r, storage.Err("IDEMPOTENCY_CONFLICT", "same key with different request", 409))
+				writeErr(w, r, storage.Err("IDEMPOTENCY_CONFLICT", "同じ操作キーで別の内容が送信されました。画面を更新してからやり直してください", 409))
 				return
 			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
