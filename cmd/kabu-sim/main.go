@@ -24,7 +24,7 @@ import (
 	"kabu-sim/internal/domain/rules"
 )
 
-const version = "0.2.0"
+const version = "0.2.1"
 
 func main() {
 	if len(os.Args) < 2 {
