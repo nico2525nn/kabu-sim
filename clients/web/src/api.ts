@@ -42,6 +42,25 @@ type RequestOptions = {
   signal?: AbortSignal
 }
 
+const JAPANESE = /[\u3040-\u30ff\u4e00-\u9fff]/
+
+/** Some server errors (routing, CSRF, low-level validation) are English; never show them raw. */
+export function userMessage(status: number, message: string | undefined): string {
+  if (message && JAPANESE.test(message)) return message
+  if (status === 401) return 'ログインし直してください'
+  if (status === 403) return 'この操作は許可されていません'
+  if (status === 404) return '見つかりません'
+  if (status === 409) return '状態が変わりました。更新してからやり直してください'
+  if (status === 429) return '操作が多すぎます。少し待ってからやり直してください'
+  if (status >= 400 && status < 500) return '入力内容を確認してください'
+  if (status >= 500) return 'サーバーで問題が発生しました。しばらくしてからやり直してください'
+  return '通信できません'
+}
+
+let sessionExpiredHandler: (() => void) | null = null
+/** Registered by the app state so any request that finds the session gone signs the viewer out. */
+export function onSessionExpired(handler: (() => void) | null): void { sessionExpiredHandler = handler }
+
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const method = opts.method ?? 'GET'
   const headers: Record<string, string> = {
@@ -65,10 +84,12 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   }
   if (!response.ok) {
     const body = (data ?? {}) as ApiErrorBody
+    const code = body.error?.code ?? 'HTTP_ERROR'
+    if (response.status === 401 && code === 'UNAUTHENTICATED' && !path.startsWith('/auth/')) sessionExpiredHandler?.()
     throw new ApiError(
       response.status,
-      body.error?.code ?? 'HTTP_ERROR',
-      body.error?.message ?? `HTTP ${response.status}`,
+      code,
+      userMessage(response.status, body.error?.message),
       body.error?.retryable ?? false,
       body.error?.details ?? null,
       body.error?.requestId,

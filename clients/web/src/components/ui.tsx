@@ -87,8 +87,37 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
   return <FField label={label} hint={hint}>{children}</FField>
 }
 
+/** Full-width digits, separators and spaces typed with a Japanese IME, as plain ASCII numerals. */
+export function normalizeNumberText(value: string): string {
+  return value
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[．。]/g, '.')
+    .replace(/[－ー−]/g, '-')
+    .replace(/[,，\s　]/g, '')
+}
+
 export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
-  return <FInput {...(props as any)} className={props.className} />
+  const numeric = props.inputMode === 'decimal' || props.inputMode === 'numeric'
+  if (!numeric || !props.onChange) return <FInput {...(props as any)} className={props.className} />
+  const { onChange, onCompositionEnd } = props
+  // Normalise numbers as they are typed, but never mid-composition: rewriting the value
+  // under an active IME breaks it. The composition's final text is normalised on commit.
+  const commit = (el: HTMLInputElement, event: React.SyntheticEvent<HTMLInputElement>) => {
+    const next = normalizeNumberText(el.value)
+    if (next === el.value) return false
+    el.value = next
+    // Callers use either (event) => event.target.value or Fluent's (event, data) => data.value.
+    ;(onChange as (e: unknown, d: { value: string }) => void)({ ...event, target: el, currentTarget: el }, { value: next })
+    return true
+  }
+  return <FInput {...(props as any)} className={props.className}
+    onChange={(event: React.ChangeEvent<HTMLInputElement>, data: { value: string }) => {
+      if ((event.nativeEvent as InputEvent).isComposing || !commit(event.target, event)) (onChange as (e: unknown, d: unknown) => void)(event, data)
+    }}
+    onCompositionEnd={(event: React.CompositionEvent<HTMLInputElement>) => {
+      commit(event.currentTarget, event)
+      onCompositionEnd?.(event)
+    }} />
 }
 
 export function Select(props: React.SelectHTMLAttributes<HTMLSelectElement>) {

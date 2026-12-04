@@ -87,3 +87,17 @@ export function validChartInterval(range: string, interval: string): boolean {
   if (interval === '60m') return range !== '5y'
   return true
 }
+
+/**
+ * Interval to use after the range changes: keep the current one when it still makes a
+ * readable chart, otherwise the natural bar size for that range (a 1-day range on daily
+ * bars would be a single candle).
+ */
+export function intervalForRange(range: string, current: string): string {
+  const coarse = current === '1d' || current === '1wk'
+  if (range === '1d' && coarse) return '5m'
+  if (range === '5d' && coarse) return '30m'
+  if (range === '1mo' && current === '1wk') return '1d'
+  if (validChartInterval(range, current)) return current
+  return range === '5y' ? '1wk' : range === '1d' ? '5m' : range === '5d' ? '30m' : '1d'
+}

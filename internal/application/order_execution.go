@@ -47,11 +47,11 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 	if in.ValidUntil != "" && ec.req.TIF == trading.GTD {
 		vu, err := time.Parse(time.RFC3339, in.ValidUntil)
 		if err != nil || !vu.After(now) {
-			return view, nil, nil, storage.Err("VALIDATION", "GTD expiry must be a future RFC3339 time", 400)
+			return view, nil, nil, storage.Err("VALIDATION", "期限には未来の日時を指定してください", 400)
 		}
 	}
 	if ec.req.TIF == trading.GTD && in.ValidUntil == "" {
-		return view, nil, nil, storage.Err("VALIDATION", "GTD requires validUntil", 400)
+		return view, nil, nil, storage.Err("VALIDATION", "期限を指定してください", 400)
 	}
 	if ec.req.TIF == trading.Day && expiry == nil {
 		return view, nil, nil, storage.Err("VALIDATION", "could not determine session close", 400)
@@ -438,7 +438,7 @@ func (s *Service) executeFillTx(ctx context.Context, tx *sql.Tx, o *storage.Orde
 	}
 	qty := o.Quantity
 	if !qty.IsPositive() {
-		return storage.Fill{}, storage.Err("VALIDATION", "order quantity is zero", 400)
+		return storage.Fill{}, storage.Err("VALIDATION", "数量が0です", 400)
 	}
 	in, err := s.Store.InstrumentTx(ctx, tx, o.InstrumentID)
 	if err != nil {

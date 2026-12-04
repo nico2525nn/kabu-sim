@@ -38,3 +38,13 @@ export async function retryOperation(op: StoredOperation): Promise<{ ok: boolean
     return { ok: false, message }
   }
 }
+
+/**
+ * A command the server refused (validation, insufficient funds…) never ran, so it is
+ * not "unconfirmed": record it as failed. Only a lost or ambiguous response stays
+ * unresolved for a same-key retry.
+ */
+export function settleFailedOperation(op: StoredOperation, err: unknown): void {
+  if (commandRejected(err)) markOperationFailed(op, err instanceof Error ? err.message : '')
+  else markOperationUnknown(op)
+}

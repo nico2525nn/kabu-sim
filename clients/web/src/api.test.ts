@@ -18,8 +18,13 @@ describe('api client', () => {
   })
 
   it('parses machine-readable API errors', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'MODE_BLOCKED', message: 'blocked', retryable: false, requestId: 'r1' } }), { status: 409 })))
-    await expect(accounts.get('a')).rejects.toMatchObject({ status: 409, code: 'MODE_BLOCKED', message: 'blocked' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'MODE_BLOCKED', message: 'この口座では使えません', retryable: false, requestId: 'r1' } }), { status: 409 })))
+    await expect(accounts.get('a')).rejects.toMatchObject({ status: 409, code: 'MODE_BLOCKED', message: 'この口座では使えません' })
+  })
+
+  it('never surfaces raw English server messages', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'VALIDATION', message: 'invalid amount' } }), { status: 400 })))
+    await expect(accounts.get('a')).rejects.toMatchObject({ status: 400, code: 'VALIDATION', message: '入力内容を確認してください' })
   })
 
   it('creates non-empty idempotency keys', () => {

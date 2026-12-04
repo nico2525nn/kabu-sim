@@ -363,7 +363,7 @@ func (s *Store) DepositTx(ctx context.Context, tx *sql.Tx, userID, accountID str
 		return Account{}, err
 	}
 	if amount.IsZero() || amount.IsNegative() {
-		return Account{}, Err("VALIDATION", "deposit must be positive", 400)
+		return Account{}, Err("VALIDATION", "入金額は0より大きい金額にしてください", 400)
 	}
 	if err := validateAmountCap(amount); err != nil {
 		return Account{}, err

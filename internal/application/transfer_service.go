@@ -36,6 +36,10 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 	for _, c := range in.Cash {
 		amt := dec(c.Amount)
 		if amt.IsPositive() && c.Currency.Valid() {
+			// Same limit the commit enforces, so confirmation never promises a transfer that will be refused.
+			if avail, err := s.Store.AvailableCash(ctx, in.FromAccountID, c.Currency); err == nil && amt.GreaterThan(avail) {
+				return TransferPreview{CanSubmit: false, Warnings: []string{"移行可能な現金が不足しています"}}, nil
+			}
 			v := amt
 			if c.Currency == money.USD {
 				if ferr != nil {

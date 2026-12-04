@@ -131,6 +131,9 @@ function InstrumentDetails({ instrumentId }: { instrumentId: string }) {
       const a = await alertsApi.create({ instrumentId, condition: alertCondition, price: alertPrice })
       setInstrumentAlerts((prev) => [a, ...prev])
       setAlertOpen(false)
+      // The server checks a new alert against the current price at once; pick up a
+      // trigger that happened on creation instead of showing it as waiting.
+      void alertsApi.list().then((r) => setInstrumentAlerts(r.alerts.filter((x) => x.instrumentId === instrumentId))).catch(() => undefined)
     } catch { setAlertError('アラートを作成できません') }
     finally { setAlertBusy(false) }
   }
@@ -158,10 +161,19 @@ function InstrumentDetails({ instrumentId }: { instrumentId: string }) {
   if (publicDetail.error && !instrument) return <div className="page"><ErrorNote>銘柄を取得できません <Button variant="ghost" onClick={publicDetail.reload}>再試行</Button></ErrorNote></div>
   if (!instrument) return <Spinner />
   const ccy = instrument.currency
-  const buyingPower = selectedAccount?.cash.find((c) => c.currency === 'JPY')
+  // Cash that new orders can actually use: balance minus what open orders already reserve.
+  const spendable = (currency: 'JPY' | 'USD') => {
+    const balance = selectedAccount?.cash.find((c) => c.currency === currency)
+    if (!balance) return null
+    const reserved = scopedDetail ? Number(currency === 'JPY' ? scopedDetail.reservedCashJpy : scopedDetail.reservedCashUsd ?? 0) || 0 : 0
+    return Math.max(0, Number(balance.amount) - reserved)
+  }
+  const spendableJpy = spendable('JPY')
+  const spendableUsd = ccy === 'USD' ? spendable('USD') : null
   const tradePanel = (
     <section className="card trade-panel" aria-label="売買">
-      <div className="section-head"><h2>注文</h2>{buyingPower ? <span className="section-meta" style={{ marginLeft: 'auto' }}>現金 {formatMoney(buyingPower.amount, 'JPY')}</span> : null}</div>
+      <div className="section-head"><h2>注文</h2>{spendableJpy !== null ? <span className="section-meta" style={{ marginLeft: 'auto' }} title="注文で拘束中の金額を除いた現金">
+        使える現金 {formatMoney(spendableJpy, 'JPY')}{spendableUsd ? ` · ${formatMoney(spendableUsd, 'USD')}` : ''}</span> : null}</div>
       {accountId ? <>
         {accounts?.length > 1 ? <Select className="trade-account" aria-label="注文口座" value={accountId} onChange={(event) => selectAccount(event.target.value)}>
           {accounts.map((account) => <option key={account.id} value={account.id}>{account.name}（{account.mode === 'EASY' ? 'かんたん' : '本格'}）</option>)}

@@ -58,6 +58,8 @@ export function HeaderSearch() {
         onChange={(e) => { setQuery(e.target.value); setOpen(true) }}
         onFocus={() => setOpen(true)}
         onKeyDown={(e) => {
+          // Enter that commits an IME conversion (e.g. とよた → トヨタ) must not navigate.
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return
           if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setActive((i) => Math.min(rows.length - 1, i + 1)) }
           else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(-1, i - 1)) }
           else if (e.key === 'Enter') { e.preventDefault(); go(active >= 0 ? rows[active] : rows.length === 1 ? rows[0] : undefined) }

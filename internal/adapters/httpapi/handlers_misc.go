@@ -69,7 +69,7 @@ func (s *Server) handleConversionQuote(w http.ResponseWriter, r *http.Request) {
 	}
 	amt, err := decimal.NewFromString(req.Amount)
 	if err != nil {
-		writeErr(w, r, storage.Err("VALIDATION", "invalid amount", 400))
+		writeErr(w, r, storage.Err("VALIDATION", "金額は半角数字で入力してください", 400))
 		return
 	}
 	q, err := s.svc.ConvertQuote(r.Context(), money.Currency(strings.ToUpper(req.FromCurrency)), money.Currency(strings.ToUpper(req.ToCurrency)), amt)
@@ -93,7 +93,7 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 	}
 	amt, err := decimal.NewFromString(req.Amount)
 	if err != nil {
-		writeErr(w, r, storage.Err("VALIDATION", "invalid amount", 400))
+		writeErr(w, r, storage.Err("VALIDATION", "金額は半角数字で入力してください", 400))
 		return
 	}
 	var q application.ConversionQuote
@@ -140,7 +140,7 @@ func (s *Server) handleCreateAlert(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
 	info := authFrom(r)
 	if err := s.svc.DeleteAlert(r.Context(), info.User.ID, r.PathValue("id")); err != nil {
-		writeErr(w, r, storage.Err("ALERT_NOT_FOUND", "alert not found", 404))
+		writeErr(w, r, storage.Err("ALERT_NOT_FOUND", "アラートが見つかりません", 404))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

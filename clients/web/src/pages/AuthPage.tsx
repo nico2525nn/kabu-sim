@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { returnPath } from '../authRedirect'
 import { ApiError } from '../api'
 import { useApp } from '../state'
 import type { Mode } from '../types'
@@ -8,6 +9,7 @@ import { Button, ErrorNote, Field, Input, Segmented } from '../components/ui'
 export function AuthPage({ mode: page }: { mode: 'login' | 'register' }) {
   const { login, register } = useApp()
   const navigate = useNavigate()
+  const location = useLocation()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [mode, setMode] = useState<Mode>('EASY')
@@ -22,7 +24,7 @@ export function AuthPage({ mode: page }: { mode: 'login' | 'register' }) {
     try {
       if (page === 'login') await login(email, password)
       else await register({ email, password, mode, initialFunds: funds })
-      navigate('/', { replace: true })
+      navigate(returnPath(location.state), { replace: true })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'ログインできません')
     } finally {

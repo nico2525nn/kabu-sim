@@ -9,7 +9,7 @@ const labels: Record<string, string> = {
   deposit: '入金', remainder: '端株売却', order: '注文', convert: '両替', transfer: '口座移行',
 }
 
-export function UnresolvedOperations({ accountId, onDone }: { accountId: string; onDone: () => void }) {
+export function UnresolvedOperations({ accountId, onDone, accounts }: { accountId: string; onDone: () => void; accounts?: Array<{ id: string; name: string }> }) {
   const [ops, setOps] = useState<StoredOperation[]>(() => listUnresolved(accountId))
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -31,7 +31,10 @@ export function UnresolvedOperations({ accountId, onDone }: { accountId: string;
       const primary = details.filter(([label]) => ['売買', '金額', '数量', '指値', '逆指値'].includes(label))
       return [p.symbol ?? p.instrumentId, ...primary.map(([, value]) => value)].join(' · ')
     }
-    if (op.scope === 'transfer') return `${p.command?.fromAccountId ?? ''} → ${p.command?.toAccountId ?? ''}`
+    if (op.scope === 'transfer') {
+      const name = (id?: string) => accounts?.find((a) => a.id === id)?.name ?? '口座'
+      return `${name(p.command?.fromAccountId)} → ${name(p.command?.toAccountId)}`
+    }
     return op.scope
   }
   const retry = async (op: StoredOperation) => {

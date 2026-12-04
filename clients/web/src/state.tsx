@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ApiError, auth, accounts as accountsApi, notifications as notificationsApi, settings as settingsApi, system, connectEvents } from './api'
+import { ApiError, auth, accounts as accountsApi, notifications as notificationsApi, settings as settingsApi, system, connectEvents, onSessionExpired } from './api'
 import type { AccountSummary, AuthPayload, Capabilities, Density, Notification, Settings, User, Quote } from './types'
 import { mergeStreamQuote } from './format'
 import { readView, viewKey, writeView } from './viewStorage'
@@ -247,10 +247,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await finishAuth(payload, epoch)
   }, [finishAuth])
 
-  const logout = useCallback(async () => {
-    const epoch = ++sessionEpoch.current
-    try { await auth.logout() } catch { /* session may already be gone */ }
-    if (epoch !== sessionEpoch.current) return
+  const clearSession = useCallback(() => {
     viewer.current = undefined
     setUser(null)
     setSettings(null)
@@ -261,6 +258,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setLastQuotes({})
     setCapabilities(null)
   }, [])
+
+  const logout = useCallback(async () => {
+    const epoch = ++sessionEpoch.current
+    try { await auth.logout() } catch { /* session may already be gone */ }
+    if (epoch !== sessionEpoch.current) return
+    clearSession()
+  }, [clearSession])
+
+  useEffect(() => {
+    // A session revoked elsewhere or expired: drop cached account data and let the
+    // route guard send the viewer to the login screen instead of showing stale figures.
+    onSessionExpired(() => {
+      if (!viewer.current) return
+      ++sessionEpoch.current
+      clearSession()
+      showToast('ログインの有効期限が切れました。もう一度ログインしてください')
+    })
+    return () => onSessionExpired(null)
+  }, [clearSession, showToast])
 
   const selectAccount = useCallback((id: string) => {
     writeView(viewKey(viewer.current, 'selected-account'), id)

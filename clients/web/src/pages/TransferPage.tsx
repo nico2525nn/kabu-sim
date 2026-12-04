@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { accounts as accountsApi, transfers as transfersApi } from '../api'
-import { beginTransferOperation, completeOperation, markOperationUnknown } from '../operations'
+import { beginTransferOperation, completeOperation } from '../operations'
+import { settleFailedOperation } from '../retryOperation'
 import { formatMoney, formatQuantity, formatTime, modeLabel } from '../format'
 import { useApp } from '../state'
 import type { Currency, TransferInput, TransferPreview, TransferResult } from '../types'
@@ -126,7 +127,7 @@ function TransferDetails({ accountId, userId }: { accountId: string; userId?: st
       setResultDestination(destinationId)
       setResult(r); setPreview(null); setPreviewSignature(null); setFrozenInput(null); setFrozenTarget(null); showToast('移行しました'); void refreshAccounts()
     } catch (err) {
-      markOperationUnknown(op)
+      settleFailedOperation(op, err)
       setActionError(err instanceof Error ? err.message : '移行できません')
     }
     finally { setBusy(false) }

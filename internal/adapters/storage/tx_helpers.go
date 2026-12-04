@@ -23,7 +23,7 @@ func (s *Store) FXRateTx(ctx context.Context, tx *sql.Tx) (decimal.Decimal, erro
 	var p string
 	err := tx.QueryRowContext(ctx, `SELECT price FROM quotes WHERE instrument_id='FX:USDJPY'`).Scan(&p)
 	if errors.Is(err, sql.ErrNoRows) {
-		return decimal.Zero, Err("FX_UNAVAILABLE", "USD/JPY is unavailable", 503)
+		return decimal.Zero, Err("FX_UNAVAILABLE", "為替レートを取得できません。しばらくしてからやり直してください", 503)
 	}
 	if err != nil {
 		return decimal.Zero, err

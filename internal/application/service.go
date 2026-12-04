@@ -257,7 +257,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (AuthResult, e
 	if strings.TrimSpace(in.InitialFunds) != "" {
 		d, err := decimal.NewFromString(in.InitialFunds)
 		if err != nil || d.IsNegative() {
-			return AuthResult{}, storage.Err("VALIDATION", "initial funds must be a non-negative number", 400)
+			return AuthResult{}, storage.Err("VALIDATION", "初期資金は0以上の半角数字で入力してください", 400)
 		}
 		funds = d
 	}
@@ -325,11 +325,11 @@ func (s *Service) Login(ctx context.Context, email, password, ua, ip string) (Au
 
 func (s *Service) Authenticate(ctx context.Context, token string) (storage.User, storage.Session, error) {
 	if token == "" {
-		return storage.User{}, storage.Session{}, storage.Err("UNAUTHENTICATED", "login required", 401)
+		return storage.User{}, storage.Session{}, storage.Err("UNAUTHENTICATED", "ログインしてください", 401)
 	}
 	sess, u, err := s.Store.SessionByTokenHash(ctx, TokenHash(token))
 	if errors.Is(err, storage.ErrNotFound) {
-		return storage.User{}, storage.Session{}, storage.Err("UNAUTHENTICATED", "session expired", 401)
+		return storage.User{}, storage.Session{}, storage.Err("UNAUTHENTICATED", "ログインの有効期限が切れました", 401)
 	}
 	return u, sess, err
 }
@@ -391,7 +391,7 @@ func (s *Service) fxRate(ctx context.Context) (decimal.Decimal, error) {
 		return decimal.Zero, err
 	}
 	if !r.IsPositive() {
-		return decimal.Zero, storage.Err("FX_UNAVAILABLE", "USD/JPY is unavailable", 503)
+		return decimal.Zero, storage.Err("FX_UNAVAILABLE", "為替レートを取得できません。しばらくしてからやり直してください", 503)
 	}
 	return r, nil
 }

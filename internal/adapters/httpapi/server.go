@@ -205,7 +205,7 @@ func (s *Server) auth(r *http.Request) (authInfo, error) {
 		}
 	}
 	if token == "" {
-		return authInfo{}, storage.Err("UNAUTHENTICATED", "login required", 401)
+		return authInfo{}, storage.Err("UNAUTHENTICATED", "ログインしてください", 401)
 	}
 	if fromCookie && isUnsafe(r.Method) {
 		if r.Header.Get("X-Requested-With") != "kabu-sim" {
@@ -297,7 +297,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(dst); err != nil {
-		writeErr(w, r, storage.Err("VALIDATION", "invalid JSON body", 400))
+		writeErr(w, r, storage.Err("VALIDATION", "リクエストの形式が正しくありません", 400))
 		return false
 	}
 	return true
@@ -316,7 +316,7 @@ func decodeJSONStrict(w http.ResponseWriter, r *http.Request, dst any) bool {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		writeErr(w, r, storage.Err("VALIDATION", "invalid JSON body", 400))
+		writeErr(w, r, storage.Err("VALIDATION", "リクエストの形式が正しくありません", 400))
 		return false
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {

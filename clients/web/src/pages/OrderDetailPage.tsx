@@ -78,7 +78,7 @@ function OrderDetail({ orderId, userId }: { orderId: string; userId?: string }) 
               {Number(o.stopLossPrice) > 0 ? <div><dt>損切り</dt><dd>{formatPrice(o.stopLossPrice, o.currency)}</dd></div> : null}
               {o.mode !== 'EASY' ? <div><dt>期間</dt><dd>{tifLabel(o.tif)}</dd></div> : null}
               <div><dt>決済通貨</dt><dd>{o.settlementCurrency === 'USD' ? '米ドル' : '円'}</dd></div>
-              {Number(o.reservedCashAmount) > 0 || Number(o.reservedQuantity) > 0 ? <div><dt>拘束</dt><dd>
+              {open && (Number(o.reservedCashAmount) > 0 || Number(o.reservedQuantity) > 0) ? <div><dt>拘束</dt><dd>
                 {Number(o.reservedCashAmount) > 0 ? formatMoney(o.reservedCashAmount, o.reservedCashCurrency) : ''}
                 {Number(o.reservedQuantity) > 0 ? ` ${formatQuantity(o.reservedQuantity)}株` : ''}
               </dd></div> : null}
@@ -120,6 +120,7 @@ function OrderDetail({ orderId, userId }: { orderId: string; userId?: string }) 
       </div>
       <Dialog open={cancelOpen} onClose={() => { if (!busy) setCancelOpen(false) }} title="注文を取り消す">
         <p>{o.symbol} {sideLabel(o.side)} {formatQuantity(o.quantity)}株{orderAccount ? ` · ${orderAccount.name}` : ''}</p>
+        {o.ocoGroup ? <p className="muted">OCO注文のため、組になっているもう一方の注文も同時に取り消されます。</p> : null}
         {actionError ? <ErrorNote>{actionError}</ErrorNote> : null}
         <div className="dialog-actions">
           <Button variant="ghost" onClick={() => setCancelOpen(false)} disabled={busy}>戻る</Button>

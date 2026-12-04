@@ -101,7 +101,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	info := authFrom(r)
 	if err := s.store.RevokeSession(r.Context(), info.User.ID, r.PathValue("id")); err != nil {
-		writeErr(w, r, storage.Err("SESSION_NOT_FOUND", "session not found", 404))
+		writeErr(w, r, storage.Err("SESSION_NOT_FOUND", "端末が見つかりません", 404))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -168,7 +168,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	m, err := money.Parse(amount, ccy)
 	if err != nil {
-		writeErr(w, r, storage.Err("VALIDATION", "initial funds is invalid", 400))
+		writeErr(w, r, storage.Err("VALIDATION", "初期資金は0以上の半角数字で入力してください", 400))
 		return
 	}
 	acc, err := s.svc.CreateAccount(r.Context(), info.User.ID, req.Name, mode, m)
@@ -234,7 +234,7 @@ func (s *Server) handleDeposit(w http.ResponseWriter, r *http.Request) {
 	}
 	amount, err := money.Parse(req.Amount, ccy)
 	if err != nil {
-		writeErr(w, r, storage.Err("VALIDATION", "invalid amount", 400))
+		writeErr(w, r, storage.Err("VALIDATION", "金額は半角数字で入力してください", 400))
 		return
 	}
 	var out application.AccountSummary

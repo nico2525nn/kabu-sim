@@ -86,11 +86,15 @@ export function MarketPage() {
 
   useEffect(() => {
     let timer = 0
-    const persist = () => writeView(viewKey(user?.id, 'market'), {
+    const persist = (y?: number) => writeView(viewKey(user?.id, 'market'), {
       market, tab, preset, query, custom, customApplied,
-      scrollY: restoredScroll.current ? window.scrollY : initialView.current.scrollY,
+      scrollY: restoredScroll.current ? (y ?? window.scrollY) : initialView.current.scrollY,
     })
+    // Unmount cleanup runs after the next page has replaced this one, when
+    // window.scrollY already belongs to it; keep the last position seen here.
+    let lastY = window.scrollY
     const onScroll = () => {
+      lastY = window.scrollY
       if (!restoredScroll.current) return
       window.clearTimeout(timer)
       timer = window.setTimeout(() => persist(), 120)
@@ -100,7 +104,7 @@ export function MarketPage() {
     return () => {
       window.removeEventListener('scroll', onScroll)
       window.clearTimeout(timer)
-      if (restoredScroll.current) persist()
+      if (restoredScroll.current) persist(lastY)
     }
   }, [user?.id, market, tab, preset, query, custom, customApplied])
 

@@ -32,7 +32,7 @@ beforeEach(() => localStorage.clear())
 it('selectable GTD must provide a deadline to public serializer', async () => {
  const full = {...account, mode:'FULL' as const}
  vi.spyOn(api.orders,'estimate').mockImplementation(async input => ({...estimate,mode:'FULL',type:input.type,quantity:input.quantity ?? '100'}))
- const fetcher=vi.fn().mockResolvedValue(new Response(JSON.stringify({error:{code:'VALIDATION',message:'GTD requires validUntil'}}),{status:400}))
+ const fetcher=vi.fn().mockResolvedValue(new Response(JSON.stringify({error:{code:'VALIDATION',message:'期限を指定してください'}}),{status:400}))
  vi.stubGlobal('fetch',fetcher)
  render(<OrderTicket open onClose={()=>{}} account={full} detail={{...detail,mode:'FULL'}} instrument={instrument} quote={quote} onDone={()=>{}} />)
  fireEvent.change(screen.getByPlaceholderText('100'),{target:{value:'100'}})
@@ -44,7 +44,7 @@ it('selectable GTD must provide a deadline to public serializer', async () => {
  await waitFor(()=>expect(screen.getByRole('button',{name:'確認へ'})).toBeEnabled())
  fireEvent.click(screen.getByRole('button',{name:'確認へ'}))
  fireEvent.click(screen.getByRole('button',{name:/注文を確定$/}))
- await screen.findByText(/GTD requires validUntil/)
+ await screen.findByText(/期限を指定してください/)
  const sent=JSON.parse(fetcher.mock.calls[0][1].body)
  expect(sent.tif).toBe('GTD')
  expect(sent.validUntil, 'GTD offered in UI requires a concrete deadline').toBeTruthy()

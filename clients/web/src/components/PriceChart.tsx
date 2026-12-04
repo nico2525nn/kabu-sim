@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { BarsResult, ChartPoint, ChartPrefs, Drawing, Mode } from '../types'
-import { movingAverage, niceTicks, numericBars, rsi as rsiSeries, validChartInterval } from '../chart'
+import { intervalForRange, movingAverage, niceTicks, numericBars, rsi as rsiSeries, validChartInterval } from '../chart'
 import { formatNumber, formatPrice, formatTime } from '../format'
 import { Button, Select, ToggleButton } from '@fluentui/react-components'
 import { DismissRegular, OptionsRegular } from '@fluentui/react-icons'
@@ -155,7 +155,7 @@ export function PriceChart({
             onChange={(event) => update({ display: event.target.value as ChartPrefs['display'] })}>
             <option value="line">ライン</option><option value="candles">ローソク</option>
           </Select>
-          <Select size="small" className="chart-select" style={{ minHeight: 44 }} value={range} onChange={(e) => onQuery(e.target.value, interval)} aria-label="期間" disabled={settingsBusy}>
+          <Select size="small" className="chart-select" style={{ minHeight: 44 }} value={range} onChange={(e) => onQuery(e.target.value, intervalForRange(e.target.value, interval))} aria-label="期間" disabled={settingsBusy}>
             <option value="1d">1日</option><option value="5d">5日</option><option value="1mo">1か月</option>
             <option value="3mo">3か月</option><option value="6mo">6か月</option><option value="1y">1年</option><option value="5y">5年</option>
           </Select>

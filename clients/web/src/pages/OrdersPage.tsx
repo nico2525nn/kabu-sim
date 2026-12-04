@@ -14,7 +14,7 @@ const ordersViewDefault: OrdersView = { accountId: '', scope: 'open', scrollY: 0
 const noCursors: string[] = []
 
 export function OrdersPage() {
-  const { selectedAccount, refreshAccounts, ordersRevision, user } = useApp()
+  const { selectedAccount, refreshAccounts, ordersRevision, user, accounts } = useApp()
   const accountId = selectedAccount?.id ?? ''
   const initialOrdersView = useRef<OrdersView>({ ...ordersViewDefault, accountId })
   const [scope, setScope] = useState<'open' | 'all'>(() => readView(viewKey(user?.id, 'orders', accountId), { ...ordersViewDefault, accountId }).scope)
@@ -50,10 +50,14 @@ export function OrdersPage() {
   useEffect(() => {
     if (!accountId || viewAccount !== accountId) return
     let timer = 0
-    const persist = () => writeView(viewKey(user?.id, 'orders', accountId), {
-      accountId, scope, cursors, scrollY: restoredScroll.current ? window.scrollY : scrollTarget.current,
+    const persist = (y?: number) => writeView(viewKey(user?.id, 'orders', accountId), {
+      accountId, scope, cursors, scrollY: restoredScroll.current ? (y ?? window.scrollY) : scrollTarget.current,
     })
+    // Unmount cleanup runs after the next page has replaced this one, when
+    // window.scrollY already belongs to it; keep the last position seen here.
+    let lastY = window.scrollY
     const onScroll = () => {
+      lastY = window.scrollY
       if (!restoredScroll.current) return
       window.clearTimeout(timer)
       timer = window.setTimeout(() => persist(), 120)
@@ -63,7 +67,7 @@ export function OrdersPage() {
     return () => {
       window.removeEventListener('scroll', onScroll)
       window.clearTimeout(timer)
-      if (restoredScroll.current) persist()
+      if (restoredScroll.current) persist(lastY)
     }
   }, [user?.id, accountId, scope, viewAccount, cursors])
 
@@ -99,7 +103,7 @@ export function OrdersPage() {
   return (
     <div className="page orders-page">
       <PageHeader title="注文" meta={<span>{selectedAccount.name}（{selectedAccount.mode === 'EASY' ? 'かんたん' : '本格'}）</span>} />
-      <UnresolvedOperations accountId={selectedAccount.id} onDone={() => { reload(); void refreshAccounts() }} />
+      <UnresolvedOperations accountId={selectedAccount.id} accounts={accounts} onDone={() => { reload(); void refreshAccounts() }} />
       {(loadError || error) ? <ErrorNote>{loadError ?? error}{loadError ? (cursor
         // A saved page cursor can stop existing (reset data); retrying it would fail forever.
         ? <Button variant="ghost" onClick={() => setPagination(null)}>最初のページから開く</Button>
@@ -124,7 +128,7 @@ export function OrdersPage() {
                     <td className="name">
                       <Link className="cell-link order-name-link" to={`/orders/${encodeURIComponent(o.id)}`}>
                         <span className="cell-title">{o.name || o.symbol}</span>
-                        <span className="cell-sub">{o.symbol}{Number(o.takeProfitPrice) > 0 ? ` · 利確 ${formatPrice(o.takeProfitPrice, o.currency)}` : ''}{Number(o.stopLossPrice) > 0 ? ` · 損切 ${formatPrice(o.stopLossPrice, o.currency)}` : ''}</span>
+                        <span className="cell-sub">{o.symbol}{o.ocoGroup ? ` · OCO${o.exitKind === 'TP' ? '（利確）' : o.exitKind === 'SL' ? '（損切り）' : ''}` : ''}{Number(o.takeProfitPrice) > 0 ? ` · 利確 ${formatPrice(o.takeProfitPrice, o.currency)}` : ''}{Number(o.stopLossPrice) > 0 ? ` · 損切 ${formatPrice(o.stopLossPrice, o.currency)}` : ''}</span>
                       </Link>
                     </td>
                     <td><span className={`side-tag ${o.side === 'BUY' ? 'buy' : 'sell'}`}>{orderIntentLabel(o.product, o.side, o.effect)}</span></td>
@@ -149,6 +153,7 @@ export function OrdersPage() {
       <Dialog open={cancelTarget?.accountId === accountId} onClose={() => setCancelTarget(null)} title="注文を取り消す" busy={busyId !== null}>
         {cancelTarget ? <>
           <p>{selectedAccount.name} · {cancelTarget.symbol} · {sideLabel(cancelTarget.side)} {formatQuantity(cancelTarget.quantity)}株</p>
+          {cancelTarget.ocoGroup ? <p className="muted">OCO注文のため、組になっているもう一方の注文も同時に取り消されます。</p> : null}
           {error ? <ErrorNote>{error}</ErrorNote> : null}
           <div className="dialog-actions"><Button variant="secondary" disabled={busyId !== null} onClick={() => setCancelTarget(null)}>戻る</Button>
             <Button variant="danger" disabled={busyId !== null} onClick={() => void cancel(cancelTarget.id, cancelTarget.accountId)}>取り消す</Button></div>

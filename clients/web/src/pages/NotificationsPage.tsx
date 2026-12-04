@@ -13,14 +13,19 @@ const kindLabel: Record<string, string> = {
   DIVIDEND_SCHEDULE: '配当',
 }
 
+/** Server default page size for GET /notifications. */
+const NOTIFICATION_PAGE = 100
+
 export function NotificationsPage() {
   const { notifications, refreshNotifications, showToast } = useApp()
   const [filter, setFilter] = useState<'all' | 'unread'>('all')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [older, setOlder] = useState<typeof notifications>([])
-  const [hasMore, setHasMore] = useState(true)
-  useEffect(() => { setOlder([]); setHasMore(true) }, [filter])
+  // The first page holds up to PAGE items; a shorter page means there is nothing older to load.
+  const firstPageFull = notifications.length >= NOTIFICATION_PAGE
+  const [hasMore, setHasMore] = useState(firstPageFull)
+  useEffect(() => { setOlder([]); setHasMore(firstPageFull) }, [filter, firstPageFull])
 
   const markAll = async () => {
     setBusy(true); setError(null)

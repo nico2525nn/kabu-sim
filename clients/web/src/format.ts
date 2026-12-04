@@ -208,8 +208,12 @@ export function ledgerKindLabel(kind: string): string {
   const map: Record<string, string> = {
     INITIAL_DEPOSIT: '初期入金', DEPOSIT: '入金', WITHDRAWAL: '出金', TRADE_BUY: '買付', TRADE_SELL: '売却',
     FEE: '手数料', TAX: '税', DIVIDEND: '配当', INTEREST: '利息', FX_CONVERSION: '両替', TRANSFER_IN: '移行受入', TRANSFER_OUT: '移行出庫',
+    CONVERSION_IN: '両替（受取）', CONVERSION_OUT: '両替（支払）', MARGIN_OPEN: '信用新規', MARGIN_CLOSE: '信用返済',
+    MARGIN_COLLATERAL: '保証金', MARGIN_TRANSFER: '信用建玉の移行', MARGIN_MAINTENANCE: '信用の諸費用', FORCED_LIQUIDATION: '強制返済',
+    CORPORATE_ACTION_RESTATE: '株式分割などの調整', REMAINDER_SELL: '端株売却',
   }
-  return map[kind] ?? kind
+  // An internal code must never reach the screen; unknown kinds read as a generic entry.
+  return map[kind] ?? (/^[A-Z0-9_]+$/.test(kind) ? 'その他' : kind)
 }
 
 const exchangeNames: Record<string, string> = {

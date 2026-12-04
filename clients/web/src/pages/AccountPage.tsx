@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { accounts as accountsApi, conversions } from '../api'
-import { beginOperation, completeOperation, markOperationUnknown } from '../operations'
+import { beginOperation, completeOperation } from '../operations'
+import { settleFailedOperation } from '../retryOperation'
 import { changeClass, formatMoney, formatPrice, formatNumber, formatPercent, formatQuantity, formatTime, ledgerKindLabel, modeLabel } from '../format'
 import { useApp } from '../state'
 import { Button, Dialog, Empty, ErrorNote, Field, Input, Kpi, PageHeader, Section, Select, Spinner, useResource } from '../components/ui'
@@ -9,7 +10,7 @@ import { AccountOpenOrders } from './AccountOpenOrders'
 import { Button as FButton, Radio, RadioGroup } from '@fluentui/react-components'
 import { ArrowExportLtrRegular, ArrowSwapRegular, MoneyRegular, NotebookRegular, OptionsRegular } from '@fluentui/react-icons'
 import { UnresolvedOperations } from '../components/UnresolvedOperations'
-import type { Currency, Mode } from '../types'
+import type { ConversionQuote, Currency, Mode } from '../types'
 
 export function AccountPage() {
   const { accountId = '' } = useParams()
@@ -61,6 +62,9 @@ function AccountDetails({ accountId }: { accountId: string }) {
     resetConversionQuote()
     setConvertOpen(false)
   }
+  // The four dialogs share one error slot; a message from one must not greet the next.
+  const remainderOpen = remainder !== null
+  useEffect(() => { setActionError(null) }, [depositOpen, modeOpen, convertOpen, remainderOpen])
   const isDetail = settings?.density === 'DETAIL'
   const deposit = async () => {
     setBusy(true); setActionError(null)
@@ -72,7 +76,7 @@ function AccountDetails({ accountId }: { accountId: string }) {
       setDepositOpen(false)
       reload(); void refreshAccounts()
     } catch (err) {
-      markOperationUnknown(op)
+      settleFailedOperation(op, err)
       setActionError(err instanceof Error ? err.message : '入金できません')
     } finally { setBusy(false) }
   }
@@ -108,7 +112,7 @@ function AccountDetails({ accountId }: { accountId: string }) {
       await accountsApi.sellRemainder(accountId, remainder, op.key, { quantity: payload.quantity, price: payload.price, expectedVersion: payload.expectedVersion })
       completeOperation(op)
       setRemainder(null); setRemainderEstimate(null); reload(); void refreshAccounts()
-    } catch (err) { markOperationUnknown(op); setActionError(err instanceof Error ? err.message : '売却できません') }
+    } catch (err) { settleFailedOperation(op, err); setActionError(err instanceof Error ? err.message : '売却できません') }
     finally { setBusy(false) }
   }
 
@@ -140,7 +144,7 @@ function AccountDetails({ accountId }: { accountId: string }) {
         </div>}
       />
 
-      <UnresolvedOperations accountId={accountId} onDone={() => { reload(); void refreshAccounts() }} />
+      <UnresolvedOperations accountId={accountId} accounts={accounts} onDone={() => { reload(); void refreshAccounts() }} />
       {detail.marginCall.callStatus === 'CALL' ? (
         <ErrorNote>追証。期限 {formatTime(detail.marginCall.callDeadline)}。返済または入金してください。</ErrorNote>
       ) : null}
@@ -267,7 +271,7 @@ function AccountDetails({ accountId }: { accountId: string }) {
           <dl className="summary-list">
             {convertFrozen ? <div><dt>確定対象</dt><dd>{convertFrozen.input.fromCurrency} {formatNumber(convertFrozen.input.amount, 2)} → {convertFrozen.input.toCurrency}</dd></div> : <div><dt>確定対象</dt><dd className="danger-text">見積が古いため再確認してください</dd></div>}
             <div><dt>概算受取（確定時レート）</dt><dd>{formatMoney(convertQuote.toAmount, convertQuote.toCurrency as Currency)}</dd></div>
-            <div><dt>レート</dt><dd>{convertQuote.rate}</dd></div>
+            <div><dt>レート</dt><dd>{usdJpyRate(convertQuote)}</dd></div>
             <div><dt>スプレッド</dt><dd>{formatMoney(convertQuote.spreadJpy, 'JPY')}</dd></div>
           </dl>
         ) : null}
@@ -300,7 +304,7 @@ function AccountDetails({ accountId }: { accountId: string }) {
               await conversions.commit(convertFrozen.input, op.key)
               completeOperation(op)
               setConvertOpen(false); setConvertQuote(null); setConvertFrozen(null); reload(); void refreshAccounts()
-            } catch (err) { markOperationUnknown(op); setActionError(err instanceof Error ? err.message : '両替できません') }
+            } catch (err) { settleFailedOperation(op, err); setActionError(err instanceof Error ? err.message : '両替できません') }
             finally { setConverting(false); setBusy(false) }
           })()} disabled={busy || !convertFrozen}>{converting ? '両替中…' : '両替する'}</Button>}
         </div>
@@ -345,4 +349,12 @@ function AccountDetails({ accountId }: { accountId: string }) {
       </Dialog>
     </div>
   )
+}
+
+/** A conversion rate as people read it, always yen per dollar (1ドル=160.82円), whichever way the money moves. */
+function usdJpyRate(q: ConversionQuote): string {
+  const rate = Number(q.rate)
+  if (!Number.isFinite(rate) || rate <= 0) return '—'
+  const yenPerDollar = q.fromCurrency === 'JPY' ? 1 / rate : rate
+  return `1ドル = ${yenPerDollar.toLocaleString('ja-JP', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}円`
 }

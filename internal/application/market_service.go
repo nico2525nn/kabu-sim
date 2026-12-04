@@ -204,7 +204,7 @@ func (s *Service) RefreshQuote(ctx context.Context, instrumentID string) (storag
 		return storage.Quote{}, err
 	}
 	if s.Collector == nil || in.ProviderSymbol == "" {
-		return storage.Quote{}, storage.Err("PROVIDER_UNAVAILABLE", "collector is not configured", 503)
+		return storage.Quote{}, storage.Err("PROVIDER_UNAVAILABLE", "価格の取得元が設定されていません", 503)
 	}
 	resp, err := s.Collector.Quotes(ctx, []string{in.ProviderSymbol})
 	if err != nil {

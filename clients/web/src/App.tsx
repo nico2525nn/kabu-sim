@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect } from 'react'
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
+import { returnPath } from './authRedirect'
 import {
   Avatar, Button, CounterBadge, FluentProvider, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger,
   Tooltip, webDarkTheme, webLightTheme,
@@ -121,14 +122,16 @@ function Shell({ children }: { children: React.ReactNode }) {
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { user, booting } = useApp()
+  const location = useLocation()
   if (booting) return <div className="boot">kabu-sim</div>
-  if (!user) return <Navigate to="/login" replace />
+  if (!user) return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />
   return <>{children}</>
 }
 function PublicOnly({ children }: { children: React.ReactNode }) {
   const { user, booting } = useApp()
   if (booting) return <div className="boot">kabu-sim</div>
-  if (user) return <Navigate to="/" replace />
+  const location = useLocation()
+  if (user) return <Navigate to={returnPath(location.state)} replace />
   return <>{children}</>
 }
 function Toaster() {

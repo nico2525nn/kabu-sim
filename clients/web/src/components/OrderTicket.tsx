@@ -19,7 +19,7 @@ function settlementEstimate(estimate: OrderEstimate) {
         : formatMoney(estimate.totalJpy, 'JPY'),
     }
   }
-  return { label: estimate.effect === 'CLOSE' ? '概算精算額' : '約定概算', value: formatMoney(estimate.totalJpy, 'JPY') }
+  return { label: estimate.effect === 'CLOSE' ? '概算精算額（保証金の返還を含む）' : '約定概算', value: formatMoney(estimate.totalJpy, 'JPY') }
 }
 
 type Draft = {
@@ -393,7 +393,7 @@ export function OrderTicket({
                   </Select>
                 </Field>
               ) : null}
-              <Field label="数量" hint={`${product === 'MARGIN' ? '建玉' : '売買'}可能 ${formatQuantity(availableQty)}`}>
+              <Field label="数量" hint={marginClose ? `返済可能 ${formatQuantity(availableQty)}` : product === 'CASH' && side === 'SELL' ? `売却可能 ${formatQuantity(availableQty)}` : undefined}>
                 <Input inputMode="decimal" value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder={instrument.market === 'JP' ? '100' : '1'} />
               </Field>
               <Field label="注文方法">
