@@ -47,7 +47,9 @@ body {
   line-height: 20px;
 }
 :root[data-theme="dark"] body { background: #141414; }
-.fluent-root { min-height: 100vh; background: var(--colorNeutralBackground3); color: var(--colorNeutralForeground1); }
+/* Fluent copies the provider's className onto every portal (menus, dialogs, tooltips),
+   so the full-page background must target only the app's own provider root. */
+#root > .fluent-root { min-height: 100vh; background: var(--colorNeutralBackground3); color: var(--colorNeutralForeground1); }
 h1, h2, h3, p { margin: 0; }
 h1 { font-size: 20px; line-height: 28px; font-weight: 600; }
 h2 { font-size: 14px; line-height: 20px; font-weight: 600; }
