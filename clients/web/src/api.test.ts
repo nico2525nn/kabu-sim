@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { accounts, newIdempotencyKey, orders } from './api'
+import { accounts, newIdempotencyKey, onSessionExpired, orders } from './api'
 
 describe('api client', () => {
   afterEach(() => vi.restoreAllMocks())
@@ -25,6 +25,21 @@ describe('api client', () => {
   it('never surfaces raw English server messages', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'VALIDATION', message: 'invalid amount' } }), { status: 400 })))
     await expect(accounts.get('a')).rejects.toMatchObject({ status: 400, code: 'VALIDATION', message: '入力内容を確認してください' })
+  })
+
+  it('reports a 401 under the session generation the request was sent in', async () => {
+    let respond!: (r: Response) => void
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Promise<Response>((r) => { respond = r })))
+    let generation = 1
+    const expired = vi.fn()
+    onSessionExpired({ generation: () => generation, expired })
+    try {
+      const pending = accounts.list()
+      generation = 2 // logout and a new login happen while the request is in flight
+      respond(new Response(JSON.stringify({ error: { code: 'UNAUTHENTICATED', message: 'ログインしてください' } }), { status: 401 }))
+      await expect(pending).rejects.toMatchObject({ status: 401 })
+      expect(expired).toHaveBeenCalledWith(1)
+    } finally { onSessionExpired(null) }
   })
 
   it('creates non-empty idempotency keys', () => {

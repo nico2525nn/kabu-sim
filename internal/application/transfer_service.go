@@ -59,13 +59,15 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 	for _, h := range holdings {
 		hmap[h.InstrumentID] = h
 	}
+	spotRequested := map[string]decimal.Decimal{}
 	for _, sp := range in.Spot {
 		h, ok := hmap[sp.InstrumentID]
 		if !ok {
 			return TransferPreview{CanSubmit: false, Warnings: []string{"保有がありません"}}, nil
 		}
 		qty := dec(sp.Quantity)
-		if qty.GreaterThan(h.Quantity) {
+		spotRequested[sp.InstrumentID] = spotRequested[sp.InstrumentID].Add(qty)
+		if spotRequested[sp.InstrumentID].GreaterThan(h.Quantity) {
 			return TransferPreview{CanSubmit: false, Warnings: []string{"株数が保有を超えています"}}, nil
 		}
 		q, err := s.Store.Quote(ctx, sp.InstrumentID)
@@ -90,13 +92,15 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 	for _, p := range positions {
 		pmap[p.ID] = p
 	}
+	marginRequested := map[string]decimal.Decimal{}
 	for _, mp := range in.Margin {
 		p, ok := pmap[mp.PositionID]
 		if !ok {
 			return TransferPreview{CanSubmit: false, Warnings: []string{"信用建玉が見つかりません"}}, nil
 		}
 		qty := dec(mp.Quantity)
-		if qty.GreaterThan(p.Quantity) {
+		marginRequested[mp.PositionID] = marginRequested[mp.PositionID].Add(qty)
+		if marginRequested[mp.PositionID].GreaterThan(p.Quantity) {
 			return TransferPreview{CanSubmit: false, Warnings: []string{"建玉数量を超えています"}}, nil
 		}
 		q, err := s.Store.Quote(ctx, p.InstrumentID)

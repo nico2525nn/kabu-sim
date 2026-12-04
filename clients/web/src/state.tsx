@@ -52,6 +52,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Every credential/identity transition invalidates all private in-flight
   // responses. A stale A response must never repopulate B's session.
   const sessionEpoch = useRef(0)
+  const loggingOut = useRef(false)
   const accountRead = useRef(0)
   const notificationRead = useRef(0)
   const settingsRead = useRef(0)
@@ -261,7 +262,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     const epoch = ++sessionEpoch.current
+    loggingOut.current = true
     try { await auth.logout() } catch { /* session may already be gone */ }
+    finally { loggingOut.current = false }
     if (epoch !== sessionEpoch.current) return
     clearSession()
   }, [clearSession])
@@ -272,7 +275,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     onSessionExpired({
       generation: () => sessionEpoch.current,
       expired: (generation) => {
-        if (!viewer.current || generation !== sessionEpoch.current) return
+        // A 401 that races the viewer's own logout is that logout, not an expiry.
+        if (!viewer.current || loggingOut.current || generation !== sessionEpoch.current) return
         ++sessionEpoch.current
         clearSession()
         showToast('ログインの有効期限が切れました。もう一度ログインしてください')

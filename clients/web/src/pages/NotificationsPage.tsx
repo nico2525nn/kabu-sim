@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { notifications as notificationsApi } from '../api'
 import { formatDateTime } from '../format'
@@ -25,7 +25,9 @@ export function NotificationsPage() {
   // The first page holds up to PAGE items; a shorter page means there is nothing older to load.
   const firstPageFull = notifications.length >= NOTIFICATION_PAGE
   const [hasMore, setHasMore] = useState(firstPageFull)
-  useEffect(() => { setOlder([]); setHasMore(firstPageFull) }, [filter, firstPageFull])
+  // Bumped on every filter change so a page requested under the other filter is dropped.
+  const pageRequest = useRef(0)
+  useEffect(() => { pageRequest.current++; setOlder([]); setHasMore(firstPageFull) }, [filter, firstPageFull])
 
   const markAll = async () => {
     setBusy(true); setError(null)
@@ -54,8 +56,10 @@ export function NotificationsPage() {
     const last = all[all.length - 1]
     if (!last) { setHasMore(false); return }
     setBusy(true); setError(null)
+    const request = pageRequest.current
     try {
       const page = await notificationsApi.list(filter === 'unread', last.createdAt, last.id)
+      if (request !== pageRequest.current) return
       const seen = new Set(all.map((n) => n.id))
       const next = page.notifications.filter((n) => !seen.has(n.id))
       setOlder((current) => [...current, ...next])

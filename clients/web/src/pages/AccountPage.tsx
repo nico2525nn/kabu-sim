@@ -62,8 +62,6 @@ function AccountDetails({ accountId }: { accountId: string }) {
     resetConversionQuote()
     setConvertOpen(false)
   }
-  // The four dialogs share one error slot; a message from one must not greet the next.
-  const remainderOpen = remainder !== null
   const isDetail = settings?.density === 'DETAIL'
   const deposit = async () => {
     setBusy(true); setActionError(null)
