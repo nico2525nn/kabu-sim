@@ -1,6 +1,6 @@
 services:
   collector:
-    image: kabu-sim/collector:${KABU_VERSION:-0.2.1}
+    image: kabu-sim/collector:${KABU_VERSION:-0.2.2}
     build:
       context: ../services/collector
     restart: unless-stopped
@@ -18,7 +18,7 @@ services:
       start_period: 10s
 
   server:
-    image: kabu-sim/server:${KABU_VERSION:-0.2.1}
+    image: kabu-sim/server:${KABU_VERSION:-0.2.2}
     build:
       context: ..
       dockerfile: deploy/Dockerfile.server
