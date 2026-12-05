@@ -1,3 +1,4 @@
+# Run with: pip install -r requirements-dev.txt && pytest test_collector.py
 import math
 from datetime import datetime, timezone
 
