@@ -6,12 +6,15 @@ RUN npm ci --no-audit --no-fund
 COPY clients/web/ ./
 RUN npm run build
 
-FROM golang:1.26-bookworm AS build
+FROM golang:1.26-trixie AS build
+# UPX packs the static binary to about a third of its size; it unpacks in ~0.2 s at start.
+RUN apt-get update && apt-get install -y --no-install-recommends upx-ucl && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/kabu-sim ./cmd/kabu-sim && mkdir -p /out/data
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o /out/kabu-sim ./cmd/kabu-sim \
+ && upx -q --best --lzma /out/kabu-sim && mkdir -p /out/data
 
 FROM gcr.io/distroless/static-debian12:nonroot
 WORKDIR /app

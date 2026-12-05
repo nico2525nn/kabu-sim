@@ -43,7 +43,9 @@ android {
             buildConfigField("String", "DEFAULT_API_URL", "\"http://10.0.2.2:8080/api/v1\"")
         }
         release {
-            isMinifyEnabled = false
+            // R8 drops unused code (most of material-icons-extended) and resources.
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.create("release") {
@@ -60,7 +62,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true; buildConfig = true }
+    // The UI is Japanese only; drop library translations for other locales.
+    androidResources { localeFilters += listOf("ja", "en") }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    // Not distributed through Play, so the encrypted dependency report is dead weight.
+    dependenciesInfo { includeInApk = false; includeInBundle = false }
 }
 
 
