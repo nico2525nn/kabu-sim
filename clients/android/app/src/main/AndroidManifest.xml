@@ -6,6 +6,7 @@
     <application
         android:name=".KabuSimApplication"
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="kabu-sim"
         android:supportsRtl="true"
         android:theme="@style/Theme.KabuSim"

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: kabu-sim API
-  version: 0.2.3
+  version: 0.2.4
   description: |
     Server-authoritative paper trading API. Amounts are decimal strings; timestamps
     are UTC RFC3339; market-local business dates are separate fields. Web uses an
