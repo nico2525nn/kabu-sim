@@ -35,7 +35,7 @@ export function AuthPage({ mode: page }: { mode: 'login' | 'register' }) {
   return (
     <div className="auth-page">
       <form className="card auth-card" onSubmit={submit}>
-        <div className="auth-brand"><span className="brand-mark" aria-hidden="true">k</span>kabu-sim</div>
+        <div className="auth-brand"><img className="brand-mark" src="/apple-touch-icon.png" alt="" />kabu-sim</div>
         <div>
           <h1>{page === 'login' ? 'ログイン' : 'アカウントを作成'}</h1>
           <p className="muted">実際の日米株価で売買を練習する仮想口座</p>

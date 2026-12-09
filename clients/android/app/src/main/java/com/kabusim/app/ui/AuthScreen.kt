@@ -1,6 +1,11 @@
 package com.kabusim.app.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
+import com.kabusim.app.R
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.toShape
@@ -56,8 +61,11 @@ fun AuthScreen(vm: AppViewModel, state: AppUiState) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Surface(shape = MaterialShapes.Cookie9Sided.toShape(), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(88.dp)) {
-            Box(contentAlignment = Alignment.Center) { Text("k", color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.displaySmallEmphasized) }
+        // The launcher icon's own artwork and background, so the app reads as one brand.
+        Surface(shape = MaterialShapes.Cookie9Sided.toShape(), color = colorResource(R.color.ic_launcher_background), modifier = Modifier.size(88.dp)) {
+            Box(contentAlignment = Alignment.Center) {
+                Image(painterResource(R.mipmap.ic_launcher_foreground), contentDescription = null, modifier = Modifier.requiredSize(120.dp))
+            }
         }
         Text("kabu-sim", Modifier.padding(top = Spacing.md), style = MaterialTheme.typography.displaySmall)
         Text("実株価で練習する仮想口座", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)

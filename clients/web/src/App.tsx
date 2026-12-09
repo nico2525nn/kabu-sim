@@ -73,7 +73,7 @@ function Shell({ children }: { children: React.ReactNode }) {
       <a className="skip-link" href="#main-content">本文へ</a>
       <header className="app-header">
         <Link to="/" className="app-brand" aria-label="ホーム">
-          <span className="brand-mark" aria-hidden="true">k</span>
+          <img className="brand-mark" src="/apple-touch-icon.png" alt="" />
           <span className="brand-name">kabu-sim</span>
         </Link>
         <div className={`header-search${showAccountSwitch ? ' has-account' : ''}`}><HeaderSearch /></div>
