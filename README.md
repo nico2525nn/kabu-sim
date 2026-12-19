@@ -6,7 +6,7 @@
 
 [Android APK・サーバーのダウンロード](https://github.com/nico2525nn/kabu-sim/releases/latest)
 
-Androidは署名済みAPKをインストールし、初回画面にサーバーのHTTPS URLを入力してください。
+Androidは署名済みAPKをインストールし、初回画面に[HTTPS化したサーバー](docs/self-host.md#https)のURLを入力してください。
 
 ## サーバーを起動
 
