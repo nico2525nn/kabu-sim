@@ -3,7 +3,6 @@ package application
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -177,41 +176,23 @@ func (s *Service) estimateView(ec estimateContext, in OrderInput) OrderEstimate 
 	return view
 }
 
-type IdemMeta struct{ Key, Hash, Method, Path string }
+type IdemMeta = storage.IdemCommand
 
 // PlaceEasy executes an immediate amount-based cash order. It is deliberately
 // separate from full orders: no limit/stop semantics, no margin opening.
 func (s *Service) PlaceEasy(ctx context.Context, userID string, in OrderInput) (OrderEstimate, storage.Order, storage.Fill, error) {
-	return s.placeEasy(ctx, userID, in, nil)
+	return s.PlaceEasyWithKey(ctx, userID, in, nil)
 }
 
-func (s *Service) PlaceEasyWithKey(ctx context.Context, userID string, in OrderInput, meta IdemMeta) (OrderEstimate, storage.Order, storage.Fill, error) {
-	return s.placeEasy(ctx, userID, in, &meta)
-}
-
-func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, meta *IdemMeta) (OrderEstimate, storage.Order, storage.Fill, error) {
+func (s *Service) PlaceEasyWithKey(ctx context.Context, userID string, in OrderInput, meta *IdemMeta) (OrderEstimate, storage.Order, storage.Fill, error) {
 	type receipt struct {
 		Estimate OrderEstimate `json:"estimate"`
 		Fill     storage.Fill  `json:"fill"`
 		Order    storage.Order `json:"order"`
 	}
-	decodeReceipt := func(rec storage.IdempotencyRecord) (receipt, error) {
-		if rec.RequestHash != meta.Hash {
-			return receipt{}, storage.Err("IDEMPOTENCY_CONFLICT", "同じ操作キーで別の内容が送信されました。画面を更新してからやり直してください", 409)
-		}
-		var cached receipt
-		err := json.Unmarshal([]byte(rec.ResponseBody), &cached)
-		return cached, err
-	}
-	if meta != nil {
-		rec, found, err := s.Store.Idempotency(ctx, userID, meta.Key)
-		if err != nil {
-			return OrderEstimate{}, storage.Order{}, storage.Fill{}, err
-		}
-		if found {
-			cached, err := decodeReceipt(rec)
-			return cached.Estimate, cached.Order, cached.Fill, err
-		}
+	var saved receipt
+	if done, err := s.Store.Replay(ctx, userID, meta, &saved); err != nil || done {
+		return saved.Estimate, saved.Order, saved.Fill, err
 	}
 	in.Type = "easy"
 	ec, err := s.buildEstimate(ctx, userID, in, true)
@@ -243,16 +224,10 @@ func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, m
 		order.AmountJPY = ec.estimate.GrossNative.Amount.Mul(ec.estimate.FXRate).Round(0)
 	}
 	var fill storage.Fill
-	var replay *receipt
+	replayed := false
 	err = s.Store.Tx(ctx, func(tx *sql.Tx) error {
-		if meta != nil {
-			if rec, ok, err := s.Store.IdempotencyTx(ctx, tx, userID, meta.Key); err != nil {
-				return err
-			} else if ok {
-				cached, err := decodeReceipt(rec)
-				replay = &cached
-				return err
-			}
+		if replayed, err = s.Store.ReplayTx(ctx, tx, userID, meta, &saved); err != nil || replayed {
+			return err
 		}
 		// Re-read account mode and exact balances after the price was frozen.
 		acc, err := s.Store.AccountOwnedTx(ctx, tx, userID, ec.account.ID)
@@ -294,19 +269,13 @@ func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, m
 			return err
 		}
 		fill = f
-		if meta != nil {
-			body := mustJSON(receipt{Estimate: s.estimateView(ec, in), Order: order, Fill: fill})
-			if err := s.Store.SaveIdempotencyTx(ctx, tx, userID, meta.Key, meta.Method, meta.Path, meta.Hash, 201, body); err != nil {
-				return err
-			}
-		}
-		return nil
+		return s.Store.SaveReceiptTx(ctx, tx, userID, meta, 201, receipt{Estimate: s.estimateView(ec, in), Order: order, Fill: fill})
 	})
 	if err != nil {
 		return s.estimateView(ec, in), storage.Order{}, storage.Fill{}, err
 	}
-	if replay != nil {
-		return replay.Estimate, replay.Order, replay.Fill, nil
+	if replayed {
+		return saved.Estimate, saved.Order, saved.Fill, nil
 	}
 	s.notifyExecution(ctx, fill)
 	view := s.estimateView(ec, in)

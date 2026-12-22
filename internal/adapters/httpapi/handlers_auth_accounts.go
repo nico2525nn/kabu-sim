@@ -179,12 +179,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, storage.Err("VALIDATION", "初期資金は0以上の半角数字で入力してください", 400))
 		return
 	}
-	var acc storage.Account
-	if meta, ok := idemFrom(r); ok {
-		acc, err = s.svc.CreateAccountWithKey(r.Context(), info.User.ID, req.Name, mode, m, application.IdemMeta{Key: meta.Key, Hash: meta.Hash, Method: meta.Method, Path: meta.Path})
-	} else {
-		acc, err = s.svc.CreateAccount(r.Context(), info.User.ID, req.Name, mode, m)
-	}
+	acc, err := s.svc.CreateAccountWithKey(r.Context(), info.User.ID, req.Name, mode, m, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -250,12 +245,7 @@ func (s *Server) handleDeposit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, storage.Err("VALIDATION", "金額は半角数字で入力してください", 400))
 		return
 	}
-	var out application.AccountSummary
-	if meta, ok := idemFrom(r); ok {
-		out, err = s.svc.DepositWithKey(r.Context(), info.User.ID, r.PathValue("id"), amount, meta.Key, meta.Hash, meta.Method, meta.Path)
-	} else {
-		out, err = s.svc.Deposit(r.Context(), info.User.ID, r.PathValue("id"), amount)
-	}
+	out, err := s.svc.DepositWithKey(r.Context(), info.User.ID, r.PathValue("id"), amount, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -331,9 +321,8 @@ func (s *Server) handleSellRemainder(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, storage.Err("VALIDATION", "quantity, price and expectedVersion are required", 400))
 		return
 	}
-	meta, _ := idemFrom(r)
 	o, f, err := s.svc.SellRemainderWithKey(r.Context(), info.User.ID, r.PathValue("id"), r.PathValue("iid"), req.Memo,
-		req.Quantity, req.Price, req.ExpectedVersion, application.IdemMeta{Key: meta.Key, Hash: meta.Hash, Method: meta.Method, Path: meta.Path})
+		req.Quantity, req.Price, req.ExpectedVersion, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return

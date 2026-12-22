@@ -36,19 +36,31 @@ type Notification struct {
 	CreatedAt time.Time      `json:"createdAt"`
 }
 
-func (s *Store) CreateAlert(ctx context.Context, userID, instrumentID, symbol, condition, price string) (Alert, error) {
+// CreateAlert saves an alert; replayed is true when the command had already run.
+func (s *Store) CreateAlert(ctx context.Context, userID, instrumentID, symbol, condition, price string, cmd *IdemCommand) (a Alert, replayed bool, err error) {
 	if condition != "ABOVE" && condition != "BELOW" {
-		return Alert{}, Err("VALIDATION", "アラートの条件を選んでください", 400)
+		return Alert{}, false, Err("VALIDATION", "アラートの条件を選んでください", 400)
 	}
 	d, err := money.ParseNumber(price)
 	if err != nil || !d.IsPositive() {
-		return Alert{}, Err("VALIDATION", "アラート価格は0より大きい値にしてください", 400)
+		return Alert{}, false, Err("VALIDATION", "アラート価格は0より大きい値にしてください", 400)
 	}
 	now := s.now()
-	a := Alert{ID: NewID("alr"), UserID: userID, InstrumentID: instrumentID, Symbol: symbol, Condition: condition, Price: d, PriceS: d.String(), Enabled: true, CreatedAt: now}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO alerts(id,user_id,instrument_id,symbol,condition,price,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,1,?,?)`,
-		a.ID, userID, instrumentID, symbol, condition, d.String(), fmtTime(now), fmtTime(now))
-	return a, err
+	err = s.Tx(ctx, func(tx *sql.Tx) error {
+		if replayed, err = s.ReplayTx(ctx, tx, userID, cmd, &a); err != nil || replayed {
+			return err
+		}
+		a = Alert{ID: NewID("alr"), UserID: userID, InstrumentID: instrumentID, Symbol: symbol, Condition: condition, Price: d, PriceS: d.String(), Enabled: true, CreatedAt: now}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO alerts(id,user_id,instrument_id,symbol,condition,price,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,1,?,?)`,
+			a.ID, userID, instrumentID, symbol, condition, d.String(), fmtTime(now), fmtTime(now)); err != nil {
+			return err
+		}
+		return s.SaveReceiptTx(ctx, tx, userID, cmd, 201, a)
+	})
+	if err != nil {
+		return Alert{}, false, err
+	}
+	return a, replayed, nil
 }
 
 func (s *Store) Alerts(ctx context.Context, userID string) ([]Alert, error) {

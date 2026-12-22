@@ -288,10 +288,26 @@ private fun InstrumentContent(vm: AppViewModel, id: String, nav: NavController, 
         val input = listOf(id, if (alertAbove) "ABOVE" else "BELOW", alertPrice)
         val attempt = alertAttempt?.takeIf { it.first == input } ?: (input to ApiClient.idem())
         alertAttempt = attempt
+        suspend fun reload() = AppGraph.api.alerts().alerts.filter { it.instrumentId == id }.also { alerts = it }
         scope.launch {
             try {
-                alerts = alerts + AppGraph.api.createAlert(input[0], input[1], input[2], key = attempt.second)
+                val saved = try {
+                    AppGraph.api.createAlert(input[0], input[1], input[2], key = attempt.second)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The alert may have been saved although the response was lost.
+                    reload().find { it.triggeredAt == null && it.condition == input[1] && numeric(it.price).compareTo(numeric(input[2])) == 0 } ?: throw e
+                }
                 alertAttempt = null
+                // The server checks a new alert against the current price at once, and a retry returns
+                // the first alert even if it is gone by now. Show what exists, not what was answered.
+                val rows = try { reload() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                if (rows != null && rows.none { it.id == saved.id }) {
+                    alertSaveError = "このアラートは削除されています。もう一度保存してください"
+                    return@launch
+                }
+                if (rows == null) alerts = alerts.filter { it.id != saved.id } + saved
                 alertsOpen = false
                 alertError = null
             } catch (e: CancellationException) {
@@ -513,6 +529,7 @@ private fun InstrumentContent(vm: AppViewModel, id: String, nav: NavController, 
                             scope.launch {
                                 try {
                                     AppGraph.api.removeAlert(a.id)
+                                    alertAttempt = null
                                     alerts = alerts.filter { it.id != a.id }; alertError = null
                                 } catch (e: CancellationException) { throw e }
                                 catch (_: Exception) { alertError = "価格アラートを削除できません" }

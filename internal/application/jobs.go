@@ -80,8 +80,8 @@ func hasUSDMarginPosition(positions []storage.MarginPosition) bool {
 }
 
 // assessMargin is the single maintenance/emergency boundary used by both the
-// periodic call check and the pre-mutation forced-sale gate.
-func (s *Service) assessMargin(positions []storage.MarginPosition, qs map[string]storage.Quote, fx decimal.Decimal) (marginAssessment, error) {
+// periodic call check (tx nil) and the pre-mutation forced-sale gate.
+func (s *Service) assessMargin(ctx context.Context, tx *sql.Tx, positions []storage.MarginPosition, qs map[string]storage.Quote, fx decimal.Decimal) (marginAssessment, error) {
 	groups := map[rules.Market]*struct {
 		legs    []portfolio.MarginLeg
 		profile rules.RuleSet
@@ -100,7 +100,7 @@ func (s *Service) assessMargin(positions []storage.MarginPosition, qs map[string
 		}
 		g := groups[p.Market]
 		if g == nil {
-			profile, perr := s.marginProfile(s.ruleFor(p.RuleVersion))
+			profile, perr := s.marginRuleFor(ctx, tx, p.RuleVersion)
 			if perr != nil {
 				return marginAssessment{}, perr
 			}
@@ -174,7 +174,7 @@ func (s *Service) checkMargin(ctx context.Context, acc storage.Account) (issued,
 			return 0, 0, 0, err
 		}
 	}
-	assessment, aerr := s.assessMargin(positions, qs, fx)
+	assessment, aerr := s.assessMargin(ctx, nil, positions, qs, fx)
 	if aerr != nil {
 		return 0, 0, 0, aerr
 	}
@@ -279,10 +279,16 @@ func (s *Service) forceLiquidate(ctx context.Context, acc storage.Account, reaso
 			if p.Side == "SHORT" {
 				side = trading.Buy
 			}
+			// The order records the rules it is filled under, which are the current
+			// ones when the position's own version was never recorded.
+			rs, err := s.marginRuleFor(ctx, tx, p.RuleVersion)
+			if err != nil {
+				return err
+			}
 			o := storage.Order{AccountID: freshAcc.ID, InstrumentID: p.InstrumentID, Symbol: p.Symbol, Name: p.Name, Market: p.Market, Currency: p.Currency,
 				Side: side, Product: rules.Margin, Effect: rules.Close, Type: trading.Market, Quantity: p.Quantity, Status: trading.Active,
-				TIF: trading.Day, Mode: freshAcc.Mode, SettlementCurrency: money.JPY, MarginPositionID: p.ID, RuleProfile: p.RuleProfile,
-				RuleVersion: p.RuleVersion, CreatedAt: now, AcceptedAt: now, Memo: "forced liquidation"}
+				TIF: trading.Day, Mode: freshAcc.Mode, SettlementCurrency: money.JPY, MarginPositionID: p.ID, RuleProfile: rs.ID,
+				RuleVersion: rs.Version, CreatedAt: now, AcceptedAt: now, Memo: "forced liquidation"}
 			if err := s.Store.InsertOrderTx(ctx, tx, &o); err != nil {
 				return err
 			}
@@ -363,7 +369,7 @@ func (s *Service) forceRiskStillValidTx(ctx context.Context, tx *sql.Tx, account
 			return false, state, err
 		}
 	}
-	assessment, err := s.assessMargin(positions, qs, fx)
+	assessment, err := s.assessMargin(ctx, tx, positions, qs, fx)
 	if err != nil {
 		return false, state, err
 	}

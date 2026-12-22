@@ -36,16 +36,16 @@ func TestFundingInUSDWaitsForAnObservedRate(t *testing.T) {
 	}
 	_, err = e.store.CreateAccount(ctx, e.user.ID, "Unavailable", rules.Easy, usd)
 	assertUnavailable(err)
-	_, err = e.store.DepositReceipt(ctx, e.user.ID, from.ID, usd)
+	_, _, err = e.store.DepositReceipt(ctx, e.user.ID, from.ID, usd, nil)
 	assertUnavailable(err)
 	_, err = e.svc.PreviewTransfer(ctx, e.user.ID, transfer)
 	assertUnavailable(err)
-	_, err = e.store.Transfer(ctx, transfer)
+	_, err = e.store.Transfer(ctx, transfer, nil)
 	assertUnavailable(err)
 	if err := e.store.SetFX(ctx, decimal.NewFromInt(150), e.now.Format(time.RFC3339), "test"); err != nil {
 		t.Fatal(err)
 	}
-	result, err := e.store.Transfer(ctx, transfer)
+	result, err := e.store.Transfer(ctx, transfer, nil)
 	if err != nil || result.ValueJPY != "15000" {
 		t.Fatalf("USD cash must move once at the observed rate: %+v, %v", result, err)
 	}

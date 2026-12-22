@@ -189,21 +189,21 @@ func (s *Service) AccountDetail(ctx context.Context, userID, accountID string) (
 }
 
 func (s *Service) CreateAccount(ctx context.Context, userID, name string, mode rules.Mode, amount money.Money) (storage.Account, error) {
-	return s.Store.CreateAccount(ctx, userID, name, mode, amount)
+	return s.CreateAccountWithKey(ctx, userID, name, mode, amount, nil)
 }
 
-func (s *Service) CreateAccountWithKey(ctx context.Context, userID, name string, mode rules.Mode, amount money.Money, meta IdemMeta) (storage.Account, error) {
-	return s.Store.CreateAccountWithKey(ctx, userID, name, mode, amount,
-		&storage.IdemCommand{Key: meta.Key, Hash: meta.Hash, Method: meta.Method, Path: meta.Path})
+func (s *Service) CreateAccountWithKey(ctx context.Context, userID, name string, mode rules.Mode, amount money.Money, meta *IdemMeta) (storage.Account, error) {
+	return s.Store.CreateAccountWithKey(ctx, userID, name, mode, amount, meta)
 }
 
 func (s *Service) Deposit(ctx context.Context, userID, accountID string, amount money.Money) (AccountSummary, error) {
-	if _, err := s.Store.AccountOwned(ctx, userID, accountID); err != nil {
-		return AccountSummary{}, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
-	}
-	body, err := s.Store.DepositReceipt(ctx, userID, accountID, amount)
+	return s.DepositWithKey(ctx, userID, accountID, amount, nil)
+}
+
+func (s *Service) DepositWithKey(ctx context.Context, userID, accountID string, amount money.Money, meta *IdemMeta) (AccountSummary, error) {
+	body, replayed, err := s.Store.DepositReceipt(ctx, userID, accountID, amount, meta)
 	if err != nil {
-		return AccountSummary{}, err
+		return AccountSummary{}, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
 	}
 	var wrapped struct {
 		Account AccountSummary `json:"account"`
@@ -211,37 +211,10 @@ func (s *Service) Deposit(ctx context.Context, userID, accountID string, amount 
 	if err := json.Unmarshal(body, &wrapped); err != nil {
 		return AccountSummary{}, err
 	}
-	sum := wrapped.Account
-	s.PublishUser(userID, "account.updated", map[string]any{"accountId": accountID})
-	return sum, nil
-}
-
-func (s *Service) DepositWithKey(ctx context.Context, userID, accountID string, amount money.Money, key, hash, method, path string) (AccountSummary, error) {
-	acc, replay, err := s.Store.DepositIdem(ctx, userID, accountID, amount, key, hash, method, path)
-	if err != nil {
-		return AccountSummary{}, err
-	}
-	rec, ok, err := s.Store.Idempotency(ctx, userID, key)
-	if err != nil {
-		return AccountSummary{}, err
-	}
-	if !ok {
-		return AccountSummary{}, storage.Err("IDEMPOTENCY_NOT_FOUND", "入金結果を確認できません。口座を更新して確認してください", 500)
-	}
-	var wrapped struct {
-		Account AccountSummary `json:"account"`
-	}
-	if err := json.Unmarshal([]byte(rec.ResponseBody), &wrapped); err != nil {
-		return AccountSummary{}, err
-	}
-	sum := wrapped.Account
-	if sum.ID == "" {
-		sum.Account = acc
-	}
-	if !replay {
+	if !replayed {
 		s.PublishUser(userID, "account.updated", map[string]any{"accountId": accountID})
 	}
-	return sum, nil
+	return wrapped.Account, nil
 }
 
 func (s *Service) ChangeMode(ctx context.Context, userID, accountID string, mode rules.Mode) (AccountSummary, error) {

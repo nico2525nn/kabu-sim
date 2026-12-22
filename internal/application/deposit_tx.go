@@ -42,13 +42,7 @@ func (s *Service) finalizeDepositTx(ctx context.Context, tx *sql.Tx, acc storage
 	if err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(map[string]any{"account": sum})
-	if err != nil {
-		return nil, err
-	}
-	// HTTP writeJSON uses Encoder.Encode, including its trailing newline.
-	// Persist that exact representation for both first delivery and replay.
-	return append(body, '\n'), nil
+	return json.Marshal(map[string]any{"account": sum})
 }
 
 func (s *Service) topUpFromDepositTx(ctx context.Context, tx *sql.Tx, acc storage.Account, depositJPY decimal.Decimal) error {
@@ -95,7 +89,7 @@ func (s *Service) topUpFromDepositTx(ctx context.Context, tx *sql.Tx, acc storag
 		profile := s.Rules
 		for _, p := range positions {
 			if p.Market == mk && p.RuleVersion != "" {
-				if profile, err = s.marginProfile(s.ruleForTx(ctx, tx, p.RuleVersion)); err != nil {
+				if profile, err = s.marginRuleFor(ctx, tx, p.RuleVersion); err != nil {
 					return err
 				}
 				break

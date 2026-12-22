@@ -77,7 +77,7 @@ func (s *Service) newFill(ctx context.Context, tx *sql.Tx, o *storage.Order, q s
 	if f.in, err = s.Store.InstrumentTx(ctx, tx, o.InstrumentID); err != nil {
 		return nil, err
 	}
-	if f.rs, err = s.ruleForTx(ctx, tx, o.RuleVersion); err != nil {
+	if f.rs, err = s.ruleFor(ctx, tx, o.RuleVersion); err != nil {
 		return nil, storage.NotFoundAs(err, storage.Err("RULE_VERSION_UNAVAILABLE", "注文のルール版を復元できません", 409))
 	}
 	if f.in.Currency == money.USD {

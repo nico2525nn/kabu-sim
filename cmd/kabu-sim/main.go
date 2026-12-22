@@ -71,6 +71,9 @@ func main() {
 			logger.Error("configuration", "error", err)
 			os.Exit(2)
 		}
+		if strings.TrimSpace(os.Getenv("KABU_COOKIE_SECURE")) == "" {
+			logger.Warn("KABU_COOKIE_SECURE is not set: sign-in works over HTTPS only; set it to false to open the server over plain HTTP")
+		}
 		if !secureCookies {
 			logger.Warn("session cookies are allowed over plain HTTP; use this only for local access")
 		}

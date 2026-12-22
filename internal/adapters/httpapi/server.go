@@ -122,14 +122,11 @@ func (s *Server) routes() {
 type ctxKey string
 
 const (
-	ctxUser       ctxKey = "user"
-	ctxSession    ctxKey = "session"
-	ctxAuth       ctxKey = "auth"
-	ctxReqID      ctxKey = "requestID"
-	ctxIdemKey    ctxKey = "idempotencyKey"
-	ctxIdemHash   ctxKey = "idempotencyHash"
-	ctxIdemMethod ctxKey = "idempotencyMethod"
-	ctxIdemPath   ctxKey = "idempotencyPath"
+	ctxUser    ctxKey = "user"
+	ctxSession ctxKey = "session"
+	ctxAuth    ctxKey = "auth"
+	ctxReqID   ctxKey = "requestID"
+	ctxIdem    ctxKey = "idempotency"
 )
 
 type authInfo struct {
@@ -347,29 +344,9 @@ func (l *idemLocks) get(k string) *sync.Mutex {
 	return m
 }
 
-type bufferedResponse struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
-}
-
-func newBuffered() *bufferedResponse            { return &bufferedResponse{header: http.Header{}} }
-func (b *bufferedResponse) Header() http.Header { return b.header }
-func (b *bufferedResponse) WriteHeader(status int) {
-	if b.status == 0 {
-		b.status = status
-	}
-}
-func (b *bufferedResponse) Write(p []byte) (int, error) {
-	if b.status == 0 {
-		b.status = 200
-	}
-	if b.body.Len() < 4<<20 {
-		return b.body.Write(p)
-	}
-	return len(p), nil
-}
-
+// idempotent answers a repeated request from its receipt and hands the command
+// to the handler, which must pass it (idemFrom) to a service method that saves
+// the receipt together with the work.
 func (s *Server) idempotent(required bool, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		info := authFrom(r)
@@ -419,48 +396,15 @@ func (s *Server) idempotent(required bool, next http.HandlerFunc) http.HandlerFu
 			_, _ = w.Write([]byte(rec.ResponseBody))
 			return
 		}
-		ctx := context.WithValue(r.Context(), ctxIdemKey, key)
-		ctx = context.WithValue(ctx, ctxIdemHash, hash)
-		ctx = context.WithValue(ctx, ctxIdemMethod, r.Method)
-		ctx = context.WithValue(ctx, ctxIdemPath, r.URL.RequestURI())
-		r = r.WithContext(ctx)
-		buf := newBuffered()
-		next(buf, r)
-		if buf.status == 0 {
-			buf.status = 200
-		}
-		for k, vals := range buf.header {
-			for _, v := range vals {
-				w.Header().Add(k, v)
-			}
-		}
-		w.WriteHeader(buf.status)
-		_, _ = w.Write(buf.body.Bytes())
-		// The service methods for money commands persist the idempotency row in
-		// the command's own DB transaction. This fallback is only for optional
-		// endpoints that do not implement a durable command record.
-		if buf.status >= 200 && buf.status < 300 {
-			// Saving keeps an existing row, so a durable record is never replaced.
-			if err := s.store.SaveIdempotency(context.WithoutCancel(r.Context()), info.User.ID, key, r.Method, r.URL.RequestURI(), hash, buf.status, buf.body.String()); err != nil {
-				log.Printf("request %s: save idempotency record: %v", r.Context().Value(ctxReqID), err)
-			}
-		}
+		cmd := &storage.IdemCommand{Key: key, Hash: hash, Method: r.Method, Path: r.URL.RequestURI()}
+		next(w, r.WithContext(context.WithValue(r.Context(), ctxIdem, cmd)))
 	}
 }
 
-type idemMeta struct {
-	Key, Hash, Method, Path string
-}
-
-func idemFrom(r *http.Request) (idemMeta, bool) {
-	key, _ := r.Context().Value(ctxIdemKey).(string)
-	if key == "" {
-		return idemMeta{}, false
-	}
-	hash, _ := r.Context().Value(ctxIdemHash).(string)
-	method, _ := r.Context().Value(ctxIdemMethod).(string)
-	path, _ := r.Context().Value(ctxIdemPath).(string)
-	return idemMeta{Key: key, Hash: hash, Method: method, Path: path}, true
+// idemFrom returns the command set by idempotent, or nil for a request without a key.
+func idemFrom(r *http.Request) *storage.IdemCommand {
+	cmd, _ := r.Context().Value(ctxIdem).(*storage.IdemCommand)
+	return cmd
 }
 
 // ---- rate limiting ----

@@ -22,6 +22,12 @@ describe('api client', () => {
     await expect(accounts.get('a')).rejects.toMatchObject({ status: 409, code: 'MODE_BLOCKED', message: 'この口座では使えません' })
   })
 
+  it('reports a connection lost while the body arrives in Japanese', async () => {
+    const body = new ReadableStream({ start(controller) { controller.error(new TypeError('network error')) } })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status: 200 })))
+    await expect(accounts.get('a')).rejects.toThrow('サーバーと通信できませんでした')
+  })
+
   it('never surfaces raw English server messages', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'VALIDATION', message: 'invalid amount' } }), { status: 400 })))
     await expect(accounts.get('a')).rejects.toMatchObject({ status: 400, code: 'VALIDATION', message: '入力内容を確認してください' })

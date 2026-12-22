@@ -100,7 +100,7 @@ func TestSummaryMixedMarketsAndCache(t *testing.T) {
 				}
 				var sum AccountSummary
 				if keyed {
-					sum, err = e.svc.DepositWithKey(ctx, e.user.ID, e.acc.ID, amount, "review19-summary", "fixedhash", "POST", "/deposit")
+					sum, err = e.svc.DepositWithKey(ctx, e.user.ID, e.acc.ID, amount, &IdemMeta{Key: "review19-summary", Hash: "fixedhash", Method: "POST", Path: "/deposit"})
 				} else {
 					sum, err = e.svc.Deposit(ctx, e.user.ID, e.acc.ID, amount)
 				}

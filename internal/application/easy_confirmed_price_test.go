@@ -153,7 +153,7 @@ func TestEasyCommandReplaysItsReceiptBeforeReadingNewQuote(t *testing.T) {
 	e := newEnv(t, rules.Easy, "1000")
 	ctx := context.Background()
 	in := OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", AmountJPY: "10000", Type: "easy", ExpectedPrice: "1000"}
-	key := IdemMeta{Key: "confirmed", Hash: "original", Method: "POST", Path: "/api/v1/orders/easy"}
+	key := &IdemMeta{Key: "confirmed", Hash: "original", Method: "POST", Path: "/api/v1/orders/easy"}
 	_, order, fill, err := e.svc.PlaceEasyWithKey(ctx, e.user.ID, in, key)
 	if err != nil {
 		t.Fatal(err)

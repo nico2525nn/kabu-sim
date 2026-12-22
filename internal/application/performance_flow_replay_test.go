@@ -265,7 +265,7 @@ func TestRemainderServiceRetryReplaysWithoutSecondSale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	meta := IdemMeta{Key: "r9-service-replay", Hash: "hash", Method: "POST", Path: "/sell-remainder"}
+	meta := &IdemMeta{Key: "r9-service-replay", Hash: "hash", Method: "POST", Path: "/sell-remainder"}
 	o1, f1, err := e.svc.SellRemainderWithKey(ctx, e.user.ID, e.acc.ID, e.inst.ID, "", est.Quantity, est.Price, est.ExpectedVersion, meta)
 	if err != nil {
 		t.Fatal(err)

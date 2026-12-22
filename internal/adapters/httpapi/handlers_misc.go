@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"kabu-sim/internal/adapters/storage"
-	"kabu-sim/internal/application"
 	"kabu-sim/internal/domain/money"
 )
 
@@ -33,13 +32,7 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	var res storage.TransferResult
-	var err error
-	if meta, ok := idemFrom(r); ok {
-		res, err = s.svc.TransferWithKey(r.Context(), info.User.ID, in, application.IdemMeta{Key: meta.Key, Hash: meta.Hash, Method: meta.Method, Path: meta.Path})
-	} else {
-		res, err = s.svc.Transfer(r.Context(), info.User.ID, in)
-	}
+	res, err := s.svc.TransferWithKey(r.Context(), info.User.ID, in, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -95,12 +88,7 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, storage.Err("VALIDATION", "金額は半角数字で入力してください", 400))
 		return
 	}
-	var q application.ConversionQuote
-	if meta, ok := idemFrom(r); ok {
-		q, err = s.svc.ConvertWithKey(r.Context(), info.User.ID, req.AccountID, money.Currency(strings.ToUpper(req.FromCurrency)), money.Currency(strings.ToUpper(req.ToCurrency)), amt, application.IdemMeta{Key: meta.Key, Hash: meta.Hash, Method: meta.Method, Path: meta.Path})
-	} else {
-		q, err = s.svc.Convert(r.Context(), info.User.ID, req.AccountID, money.Currency(strings.ToUpper(req.FromCurrency)), money.Currency(strings.ToUpper(req.ToCurrency)), amt)
-	}
+	q, err := s.svc.ConvertWithKey(r.Context(), info.User.ID, req.AccountID, money.Currency(strings.ToUpper(req.FromCurrency)), money.Currency(strings.ToUpper(req.ToCurrency)), amt, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -128,7 +116,7 @@ func (s *Server) handleCreateAlert(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	out, err := s.svc.CreateAlert(r.Context(), info.User.ID, req.InstrumentID, strings.ToUpper(req.Condition), req.Price)
+	out, err := s.svc.CreateAlert(r.Context(), info.User.ID, req.InstrumentID, strings.ToUpper(req.Condition), req.Price, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return

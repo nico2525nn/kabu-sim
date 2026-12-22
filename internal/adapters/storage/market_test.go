@@ -84,7 +84,7 @@ func TestSubscriptionPriorityAndRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An open alert makes this a priority subscription.
-	if _, err := st.CreateAlert(ctx, u.ID, "US:PRIORITY", "PRIORITY", "ABOVE", "10"); err != nil {
+	if _, _, err := st.CreateAlert(ctx, u.ID, "US:PRIORITY", "PRIORITY", "ABOVE", "10", nil); err != nil {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}

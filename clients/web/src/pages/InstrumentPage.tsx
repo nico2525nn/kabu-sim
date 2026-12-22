@@ -132,14 +132,28 @@ function InstrumentDetails({ instrumentId }: { instrumentId: string }) {
     const content = JSON.stringify(body)
     // The same input after a lost response is the same request, not a second alert.
     if (alertAttempt.current?.content !== content) alertAttempt.current = { content, key: newIdempotencyKey() }
+    const reload = async () => {
+      const rows = (await alertsApi.list()).alerts.filter((a) => a.instrumentId === instrumentId)
+      setInstrumentAlerts(rows)
+      return rows
+    }
     try {
-      const a = await alertsApi.create(body, alertAttempt.current.key)
+      const saved = await alertsApi.create(body, alertAttempt.current.key).catch(async (error: unknown) => {
+        // The alert may have been saved although the response was lost.
+        const arrived = (await reload()).find((a) => !a.triggeredAt && a.condition === alertCondition && Number(a.price) === Number(alertPrice))
+        if (!arrived) throw error
+        return arrived
+      })
       alertAttempt.current = null
-      setInstrumentAlerts((prev) => [a, ...prev])
+      // The server checks a new alert against the current price at once, and a retry returns
+      // the first alert even if it is gone by now. Show what exists, not what was answered.
+      const rows = await reload().catch(() => null)
+      if (rows && !rows.some((a) => a.id === saved.id)) {
+        setAlertError('このアラートは削除されています。もう一度保存してください')
+        return
+      }
+      if (!rows) setInstrumentAlerts((prev) => [saved, ...prev.filter((a) => a.id !== saved.id)])
       setAlertOpen(false)
-      // The server checks a new alert against the current price at once; pick up a
-      // trigger that happened on creation instead of showing it as waiting.
-      void alertsApi.list().then((r) => setInstrumentAlerts(r.alerts.filter((x) => x.instrumentId === instrumentId))).catch(() => undefined)
     } catch { setAlertError('アラートを作成できません') }
     finally { setAlertBusy(false) }
   }
@@ -149,6 +163,7 @@ function InstrumentDetails({ instrumentId }: { instrumentId: string }) {
     setAlertBusy(true); setAlertError(null)
     try {
       await alertsApi.remove(id)
+      alertAttempt.current = null
       setInstrumentAlerts((prev) => prev.filter((alert) => alert.id !== id))
     } catch { setAlertError('アラートを削除できません') }
     finally { setAlertBusy(false) }

@@ -279,3 +279,31 @@ func TestForceLiquidationDoesNotStartAfterQuoteOrDepositRecovery(t *testing.T) {
 		t.Fatalf("deposit recovery position=%d", len(positions))
 	}
 }
+
+// A position whose rule version was never recorded is judged and closed under
+// the current rules. The lookup used to bypass the open transaction and wait
+// for the only connection forever.
+func TestForceLiquidationWithUnrecordedRuleVersion(t *testing.T) {
+	e := newEnv(t, rules.Full, "1000")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
+		Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.DB.Exec(`UPDATE margin_positions SET rule_version='never-recorded'`); err != nil {
+		t.Fatal(err)
+	}
+	e.quote("700")
+	if n, err := e.svc.forceLiquidate(ctx, e.acc, "EMERGENCY"); err != nil || n != 1 {
+		t.Fatalf("forced = %d, %v; want 1", n, err)
+	}
+	positions, err := e.store.MarginPositions(ctx, e.acc.ID, false)
+	if err != nil || len(positions) != 0 {
+		t.Fatalf("open positions = %d, %v; want none", len(positions), err)
+	}
+	var version string
+	if err := e.store.DB.QueryRow(`SELECT rule_version FROM orders WHERE memo='forced liquidation'`).Scan(&version); err != nil || version != e.svc.Rules.Version {
+		t.Fatalf("forced order rules = %q, %v; want %q", version, err, e.svc.Rules.Version)
+	}
+}

@@ -158,29 +158,15 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 	return preview, nil
 }
 
-func (s *Service) TransferWithKey(ctx context.Context, userID string, in storage.TransferInput, meta IdemMeta) (storage.TransferResult, error) {
-	in.UserID = userID
-	res, err := s.Store.TransferWithKey(ctx, in, storage.IdemCommand{Key: meta.Key, Hash: meta.Hash, Method: meta.Method, Path: meta.Path})
-	if err != nil {
-		return storage.TransferResult{}, err
-	}
-	s.PublishUser(userID, "transfer", map[string]any{"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "transferId": res.ID})
-	s.notify(ctx, userID, "TRANSFER", "口座間移行", "資産を移行しました", map[string]any{"transferId": res.ID,
-		"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "valueJpy": res.ValueJPY})
-	return res, nil
+func (s *Service) Transfer(ctx context.Context, userID string, in storage.TransferInput) (storage.TransferResult, error) {
+	return s.TransferWithKey(ctx, userID, in, nil)
 }
 
-func (s *Service) Transfer(ctx context.Context, userID string, in storage.TransferInput) (storage.TransferResult, error) {
+func (s *Service) TransferWithKey(ctx context.Context, userID string, in storage.TransferInput, meta *IdemMeta) (storage.TransferResult, error) {
 	in.UserID = userID
-	if len(in.Cash) == 0 && len(in.Spot) == 0 && len(in.Margin) == 0 {
-		return storage.TransferResult{}, storage.Err("VALIDATION", "移行する資産がありません", 400)
-	}
-	res, err := s.Store.Transfer(ctx, in)
+	res, err := s.Store.Transfer(ctx, in, meta)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return storage.TransferResult{}, storage.Err("FORBIDDEN", "口座を操作できません", 403)
-		}
-		return storage.TransferResult{}, err
+		return storage.TransferResult{}, storage.NotFoundAs(err, storage.Err("FORBIDDEN", "口座を操作できません", 403))
 	}
 	s.PublishUser(userID, "transfer", map[string]any{"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "transferId": res.ID})
 	s.notify(ctx, userID, "TRANSFER", "口座間移行", "資産を移行しました", map[string]any{"transferId": res.ID,

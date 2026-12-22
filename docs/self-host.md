@@ -10,6 +10,8 @@
 | `KABU_COLLECTOR_TOKEN` | サーバーと価格取得用collectorの共有秘密値。必須。未設定、または公開済みの例の値では、どちらも起動しない |
 | `KABU_COOKIE_SECURE` | 既定は `true`（HTTPS用）。HTTPで直接開くローカル利用だけ `false`。それ以外の値では起動しません |
 
+0.2.6以前から更新する場合、`KABU_COOKIE_SECURE` が未設定のときの既定は `false` から `true` に変わりました。HTTPで開いている環境では、`.env` に `KABU_COOKIE_SECURE=false` を追記してください。追記しないと、ログインしても続きません。
+
 起動は `GET /api/v1/health` で確認できます。
 
 ## HTTPS

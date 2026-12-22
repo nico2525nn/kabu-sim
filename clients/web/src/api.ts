@@ -75,18 +75,19 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   }
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
   if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey
+  // The browser's own text ("Failed to fetch") is English and says nothing useful. The request may still have arrived.
+  const lost = (error: unknown): never => {
+    throw opts.signal?.aborted ? error : new Error('サーバーと通信できませんでした')
+  }
   const response = await fetch(`${BASE}${path}`, {
     method,
     credentials: 'include',
     headers,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     signal: opts.signal,
-  }).catch((error: unknown) => {
-    // The browser's own text ("Failed to fetch") is English and says nothing useful. The request may still have arrived.
-    throw opts.signal?.aborted ? error : new Error('サーバーと通信できませんでした')
-  })
+  }).catch(lost)
   if (response.status === 204) return undefined as T
-  const text = await response.text()
+  const text = await response.text().catch(lost)
   let data: unknown = null
   if (text) {
     try { data = JSON.parse(text) } catch { data = null }

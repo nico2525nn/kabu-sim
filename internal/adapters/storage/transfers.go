@@ -45,21 +45,11 @@ type TransferResult struct {
 	CreatedAt     string           `json:"createdAt"`
 }
 
-type IdemCommand struct{ Key, Hash, Method, Path string }
-
 // Transfer moves cash, spot holdings and margin positions between two accounts
 // owned by the same user in one transaction. Related open close orders and
 // reservations move with a full asset. Partial transfers are rejected while
 // related orders exist; this is the documented split-avoidance policy.
-func (s *Store) Transfer(ctx context.Context, in TransferInput) (TransferResult, error) {
-	return s.transfer(ctx, in, nil)
-}
-
-func (s *Store) TransferWithKey(ctx context.Context, in TransferInput, meta IdemCommand) (TransferResult, error) {
-	return s.transfer(ctx, in, &meta)
-}
-
-func (s *Store) transfer(ctx context.Context, in TransferInput, meta *IdemCommand) (TransferResult, error) {
+func (s *Store) Transfer(ctx context.Context, in TransferInput, meta *IdemCommand) (TransferResult, error) {
 	if in.FromAccountID == in.ToAccountID {
 		return TransferResult{}, Err("VALIDATION", "移行元と移行先が同じです", 400)
 	}
@@ -68,24 +58,15 @@ func (s *Store) transfer(ctx context.Context, in TransferInput, meta *IdemComman
 	}
 	var result TransferResult
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		if meta != nil {
-			rec, found, err := s.IdempotencyTx(ctx, tx, in.UserID, meta.Key)
-			if err != nil {
-				return err
-			}
-			if found && rec.RequestHash != meta.Hash {
-				return Err("IDEMPOTENCY_CONFLICT", "同じ操作キーで別の内容が送信されました。画面を更新してからやり直してください", 409)
-			}
-			if found {
-				return unmarshalJSON(rec.ResponseBody, &result)
-			}
+		if done, err := s.ReplayTx(ctx, tx, in.UserID, meta, &result); err != nil || done {
+			return err
 		}
 		t := &transferTx{s: s, tx: tx, in: in, id: NewID("trf"), at: s.now()}
 		var err error
-		if result, err = t.run(ctx); err != nil || meta == nil {
+		if result, err = t.run(ctx); err != nil {
 			return err
 		}
-		return s.SaveIdempotencyTx(ctx, tx, in.UserID, meta.Key, meta.Method, meta.Path, meta.Hash, 201, mustJSON(result))
+		return s.SaveReceiptTx(ctx, tx, in.UserID, meta, 201, result)
 	})
 	if err != nil {
 		return TransferResult{}, err

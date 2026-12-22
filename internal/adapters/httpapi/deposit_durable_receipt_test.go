@@ -315,7 +315,7 @@ func TestDepositInterruptedAfterDurableCommit(t *testing.T) {
 		if interrupted {
 			raw, _ := json.Marshal(input)
 			digest := sha256.Sum256(append([]byte("POST\n"+path+"\n"), raw...))
-			if _, _, err := st.DepositIdem(ctx, auth.User.ID, auth.Account.ID, money.Must("100000", money.JPY), "c18-crash-deposit", hex.EncodeToString(digest[:]), "POST", path); err != nil {
+			if _, _, err := st.DepositReceipt(ctx, auth.User.ID, auth.Account.ID, money.Must("100000", money.JPY), &storage.IdemCommand{Key: "c18-crash-deposit", Hash: hex.EncodeToString(digest[:]), Method: "POST", Path: path}); err != nil {
 				t.Fatal(err)
 			}
 			ts.Close()

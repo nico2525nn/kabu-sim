@@ -37,15 +37,7 @@ func (s *Server) handleEasyOrder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var estimate application.OrderEstimate
-	var order storage.Order
-	var fill storage.Fill
-	var err error
-	if meta, ok := idemFrom(r); ok {
-		estimate, order, fill, err = s.svc.PlaceEasyWithKey(r.Context(), info.User.ID, in, application.IdemMeta{Key: meta.Key, Hash: meta.Hash, Method: meta.Method, Path: meta.Path})
-	} else {
-		estimate, order, fill, err = s.svc.PlaceEasy(r.Context(), info.User.ID, in)
-	}
+	estimate, order, fill, err := s.svc.PlaceEasyWithKey(r.Context(), info.User.ID, in, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -59,15 +51,7 @@ func (s *Server) handlePlaceOrder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var estimate application.OrderEstimate
-	var orders []storage.Order
-	var fills []storage.Fill
-	var err error
-	if meta, ok := idemFrom(r); ok {
-		estimate, orders, fills, err = s.svc.PlaceFullWithKey(r.Context(), info.User.ID, in, application.IdemMeta{Key: meta.Key, Hash: meta.Hash, Method: meta.Method, Path: meta.Path})
-	} else {
-		estimate, orders, fills, err = s.svc.PlaceFull(r.Context(), info.User.ID, in)
-	}
+	estimate, orders, fills, err := s.svc.PlaceFullWithKey(r.Context(), info.User.ID, in, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return

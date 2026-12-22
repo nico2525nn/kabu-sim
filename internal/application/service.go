@@ -43,15 +43,17 @@ type Service struct {
 }
 
 // ruleFor resolves the immutable profile recorded on an order/position. A new
-// deployment version must never silently reprice an existing order.
-func (s *Service) ruleForTx(ctx context.Context, tx *sql.Tx, version string) (rules.RuleSet, error) {
+// deployment version must never silently reprice an existing order. Inside a
+// transaction pass it as tx: the store has a single connection, so reading
+// around an open transaction waits for itself forever.
+func (s *Service) ruleFor(ctx context.Context, tx *sql.Tx, version string) (rules.RuleSet, error) {
 	if version == "" || version == s.Rules.Version {
 		return s.Rules, nil
 	}
 	if v, ok := s.ruleCache.Load(version); ok {
 		return v.(rules.RuleSet), nil
 	}
-	profile, err := s.Store.RuleProfileTx(ctx, tx, version)
+	profile, err := s.Store.RuleProfile(ctx, tx, version)
 	if err == nil {
 		s.ruleCache.Store(version, profile)
 		return profile, nil
@@ -62,29 +64,13 @@ func (s *Service) ruleForTx(ctx context.Context, tx *sql.Tx, version string) (ru
 	return rules.RuleSet{}, err
 }
 
-func (s *Service) ruleFor(version string) (rules.RuleSet, error) {
-	if version == "" || version == s.Rules.Version {
-		return s.Rules, nil
-	}
-	if v, ok := s.ruleCache.Load(version); ok {
-		return v.(rules.RuleSet), nil
-	}
-	profile, err := s.Store.RuleProfile(version)
-	if err == nil {
-		s.ruleCache.Store(version, profile)
-		return profile, nil
-	}
-	if version == s.Store.Rules.Version {
-		return s.Store.Rules, nil
-	}
-	return rules.RuleSet{}, err
-}
-
-// marginProfile lets a position whose rule version was never recorded use the
-// current rules. A failed read is returned instead of repricing the position.
-func (s *Service) marginProfile(profile rules.RuleSet, err error) (rules.RuleSet, error) {
+// marginRuleFor is ruleFor for an open position, which must always be
+// checkable: one whose rule version was never recorded uses the current rules.
+// A failed read is returned instead of repricing the position.
+func (s *Service) marginRuleFor(ctx context.Context, tx *sql.Tx, version string) (rules.RuleSet, error) {
+	profile, err := s.ruleFor(ctx, tx, version)
 	if errors.Is(err, storage.ErrNotFound) {
-		slog.Warn("rule profile not recorded, using current rules")
+		slog.Warn("rule profile not recorded, using current rules", "version", version)
 		return s.Rules, nil
 	}
 	return profile, err

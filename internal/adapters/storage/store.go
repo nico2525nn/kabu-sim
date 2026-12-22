@@ -186,12 +186,12 @@ func (s *Store) SaveRuleProfile(profile rules.RuleSet) error {
 	return err
 }
 
-func (s *Store) RuleProfile(version string) (rules.RuleSet, error) {
-	return ruleProfile(context.Background(), s.DB, version)
-}
-
-func (s *Store) RuleProfileTx(ctx context.Context, tx *sql.Tx, version string) (rules.RuleSet, error) {
-	return ruleProfile(ctx, tx, version)
+// RuleProfile reads a recorded profile, through tx when it is not nil.
+func (s *Store) RuleProfile(ctx context.Context, tx *sql.Tx, version string) (rules.RuleSet, error) {
+	if tx != nil {
+		return ruleProfile(ctx, tx, version)
+	}
+	return ruleProfile(ctx, s.DB, version)
 }
 
 func ruleProfile(ctx context.Context, q querier, version string) (rules.RuleSet, error) {

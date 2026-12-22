@@ -99,7 +99,7 @@ func TestPrioritySubscriptionsRotate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.store.CreateAlert(ctx, e.user.ID, id, id, "ABOVE", "10"); err != nil {
+		if _, _, err := e.store.CreateAlert(ctx, e.user.ID, id, id, "ABOVE", "10", nil); err != nil {
 			t.Fatal(err)
 		}
 	}

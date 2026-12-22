@@ -100,6 +100,16 @@ func TestAlertRetryCreatesOneAlert(t *testing.T) {
 	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM alerts`).Scan(&n); err != nil || n != 1 {
 		t.Errorf("alerts = %d, %v; want 1", n, err)
 	}
+	// The alert and its receipt are saved together or not at all.
+	if _, err := st.DB.Exec(`CREATE TRIGGER no_receipt BEFORE INSERT ON idempotency_keys BEGIN SELECT RAISE(ABORT,'injected failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _ := h.req(http.MethodPost, "/api/v1/alerts", map[string]any{"instrumentId": in.ID, "condition": "ABOVE", "price": "4000"}, map[string]string{"Idempotency-Key": "a2"}); status != 500 {
+		t.Errorf("alert without receipt = %d; want 500", status)
+	}
+	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM alerts`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("alerts after a failed receipt = %d, %v; want 1", n, err)
+	}
 	if status, _, _ := h.req(http.MethodDelete, "/api/v1/alerts/none", nil, nil); status != 404 {
 		t.Errorf("delete a missing alert = %d; want 404", status)
 	}

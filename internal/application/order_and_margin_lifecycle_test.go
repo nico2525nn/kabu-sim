@@ -30,7 +30,7 @@ func TestMarginCloseRechecksLotAfterTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err = e.store.Transfer(ctx, storage.TransferInput{UserID: e.user.ID, FromAccountID: e.acc.ID, ToAccountID: destination.ID,
-		Margin: []storage.TransferMargin{{PositionID: lot, Quantity: "100"}}}); err != nil {
+		Margin: []storage.TransferMargin{{PositionID: lot, Quantity: "100"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err = e.store.Tx(ctx, func(tx *sql.Tx) error {
