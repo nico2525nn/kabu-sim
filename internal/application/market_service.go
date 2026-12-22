@@ -228,7 +228,7 @@ func (s *Service) RefreshQuote(ctx context.Context, instrumentID string) (storag
 	// A provider-level HTTP success may contain only per-symbol errors.
 	// Keep the cached quote available to readers, but fail this refresh.
 	for _, pq := range resp.Quotes {
-		if pq.Symbol != in.ProviderSymbol || pq.Currency != string(in.Currency) || (pq.Market != "" && pq.Market != string(in.Market)) {
+		if pq.Symbol != in.ProviderSymbol || quoteMatchesListing(pq, in) != nil {
 			continue
 		}
 		mt, _ := time.Parse(time.RFC3339Nano, pq.MarketTime)
@@ -244,75 +244,90 @@ func (s *Service) RefreshQuote(ctx context.Context, instrumentID string) (storag
 }
 
 // ingestQuoteResponse validates all quotes, stores observations, then invokes
-// order/alert evaluation. Invalid provider data never reaches the ledger.
+// order/alert evaluation. Invalid provider data never reaches the ledger. A
+// failure on one quote does not hold back the others.
 func (s *Service) ingestQuoteResponse(ctx context.Context, resp marketprovider.QuoteResponse, evaluate bool) error {
+	var errs []error
 	for _, pq := range resp.Quotes {
-		numbers, err := marketprovider.ValidateQuote(pq)
-		if err != nil {
-			// A listing priced in another currency fails on every poll: say it once.
-			if _, known := s.ignoredQuotes.LoadOrStore(pq.Symbol+"\n"+err.Error(), true); !known {
-				slog.Warn("provider quote ignored", "symbol", pq.Symbol, "error", err)
-			}
-			continue
-		}
-		var id string
-		var ccy money.Currency
-		var marketTime time.Time
-		if pq.Symbol == "USDJPY=X" || pq.Symbol == "JPY=X" {
-			id = "FX:USDJPY"
-			ccy = money.JPY
-			marketTime, _ = time.Parse(time.RFC3339, pq.MarketTime)
-			accepted, ferr := s.Store.SetFXOrdered(ctx, numbers.Price, marketTime.Format(time.RFC3339Nano), pq.Source)
-			if ferr != nil {
-				return ferr
-			}
-			if accepted {
-				_ = s.Store.RecordLatency(ctx, id, pq.Source, "poll", marketTime, s.now(), s.now())
-				s.PublishPublic("quote", map[string]any{"instrumentId": id, "price": pq.Price, "currency": "JPY",
-					"marketTime": pq.MarketTime, "source": pq.Source, "priceBasis": "TRADED", "marketState": "OPEN", "stale": storage.FXQuoteStale(s.now(), marketTime)})
-			}
-			continue
-		}
-		in, err := s.Store.InstrumentByProvider(ctx, pq.Symbol)
-		if errors.Is(err, storage.ErrNotFound) {
-			// Quotes for an unknown instrument are not stored: an order must
-			// first resolve a broad-market instrument through search/rankings.
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if pq.Currency != string(in.Currency) || (pq.Market != "" && pq.Market != string(in.Market)) {
-			continue
-		}
-		id = in.ID
-		ccy = in.Currency
-		marketTime, _ = time.Parse(time.RFC3339, pq.MarketTime)
-		q := storage.Quote{InstrumentID: id, Price: numbers.Price, PreviousClose: numbers.PreviousClose, DayHigh: numbers.DayHigh, DayLow: numbers.DayLow, Volume: numbers.Volume,
-			Currency: ccy, MarketTime: marketTime, ProviderTime: marketTime, ReceivedAt: s.now(), Source: pq.Source,
-			PriceBasis: pq.PriceBasis, MarketState: pq.MarketState, Stale: pq.Stale}
-		if q.PriceBasis == "" {
-			q.PriceBasis = "TRADED"
-		}
-		accepted, err := s.Store.UpsertQuoteOrdered(ctx, q, mustJSON(pq))
-		if err != nil {
-			return err
-		}
-		if !accepted {
-			// Recorded as history, not promoted to latest/execution.
-			continue
-		}
-		_ = s.Store.RecordLatency(ctx, id, pq.Source, "poll", q.MarketTime, q.ReceivedAt, s.now())
-		s.PublishPublic("quote", map[string]any{"instrumentId": id, "symbol": in.LocalSymbol, "price": pq.Price,
-			"previousClose": pq.PreviousClose, "currency": ccy, "marketTime": pq.MarketTime, "receivedAt": q.ReceivedAt.Format(time.RFC3339Nano),
-			"source": pq.Source, "priceBasis": q.PriceBasis, "marketState": pq.MarketState, "stale": pq.Stale})
-		if evaluate {
-			if err := s.EvaluateQuote(ctx, id, q); err != nil {
-				return err
-			}
+		if err := s.ingestQuote(ctx, pq, evaluate); err != nil {
+			errs = append(errs, fmt.Errorf("quote %s: %w", pq.Symbol, err))
 		}
 	}
+	return errors.Join(errs...)
+}
+
+// ignoreQuote logs why a provider quote is refused. A refusal repeats on every
+// poll, so it is logged again only when the reason changes or after a good quote.
+func (s *Service) ignoreQuote(symbol string, reason error) {
+	if previous, _ := s.ignoredQuotes.Swap(symbol, reason.Error()); previous != reason.Error() {
+		slog.Warn("provider quote ignored", "symbol", symbol, "error", reason)
+	}
+}
+
+// quoteMatchesListing checks that a quote is certain to be for this listing: a
+// price in another or an unknown currency must never be traded on.
+func quoteMatchesListing(pq marketprovider.ProviderQuote, in storage.Instrument) error {
+	if pq.Market != string(in.Market) || pq.Currency != string(in.Currency) {
+		return fmt.Errorf("market %q and currency %q do not match %s %s", pq.Market, pq.Currency, in.Market, in.Currency)
+	}
 	return nil
+}
+
+func (s *Service) ingestQuote(ctx context.Context, pq marketprovider.ProviderQuote, evaluate bool) error {
+	numbers, err := marketprovider.ValidateQuote(pq)
+	if err != nil {
+		s.ignoreQuote(pq.Symbol, err)
+		return nil
+	}
+	marketTime, err := time.Parse(time.RFC3339, pq.MarketTime)
+	if err != nil {
+		return err
+	}
+	if pq.Symbol == "USDJPY=X" || pq.Symbol == "JPY=X" {
+		const id = "FX:USDJPY"
+		accepted, err := s.Store.SetFXOrdered(ctx, numbers.Price, marketTime.Format(time.RFC3339Nano), pq.Source)
+		if err != nil || !accepted {
+			return err
+		}
+		s.ignoredQuotes.Delete(pq.Symbol)
+		_ = s.Store.RecordLatency(ctx, id, pq.Source, "poll", marketTime, s.now(), s.now())
+		s.PublishPublic("quote", map[string]any{"instrumentId": id, "price": pq.Price, "currency": "JPY",
+			"marketTime": pq.MarketTime, "source": pq.Source, "priceBasis": "TRADED", "marketState": "OPEN", "stale": storage.FXQuoteStale(s.now(), marketTime)})
+		return nil
+	}
+	in, err := s.Store.InstrumentByProvider(ctx, pq.Symbol)
+	if errors.Is(err, storage.ErrNotFound) {
+		// Quotes for an unknown instrument are not stored: an order must
+		// first resolve a broad-market instrument through search/rankings.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := quoteMatchesListing(pq, in); err != nil {
+		s.ignoreQuote(pq.Symbol, err)
+		return nil
+	}
+	s.ignoredQuotes.Delete(pq.Symbol)
+	q := storage.Quote{InstrumentID: in.ID, Price: numbers.Price, PreviousClose: numbers.PreviousClose, DayHigh: numbers.DayHigh, DayLow: numbers.DayLow, Volume: numbers.Volume,
+		Currency: in.Currency, MarketTime: marketTime, ProviderTime: marketTime, ReceivedAt: s.now(), Source: pq.Source,
+		PriceBasis: pq.PriceBasis, MarketState: pq.MarketState, Stale: pq.Stale}
+	if q.PriceBasis == "" {
+		q.PriceBasis = "TRADED"
+	}
+	accepted, err := s.Store.UpsertQuoteOrdered(ctx, q, mustJSON(pq))
+	if err != nil || !accepted {
+		// A price older than the stream's is history, not the latest one.
+		return err
+	}
+	_ = s.Store.RecordLatency(ctx, in.ID, pq.Source, "poll", q.MarketTime, q.ReceivedAt, s.now())
+	s.PublishPublic("quote", map[string]any{"instrumentId": in.ID, "symbol": in.LocalSymbol, "price": pq.Price,
+		"previousClose": pq.PreviousClose, "currency": in.Currency, "marketTime": pq.MarketTime, "receivedAt": q.ReceivedAt.Format(time.RFC3339Nano),
+		"source": pq.Source, "priceBasis": q.PriceBasis, "marketState": pq.MarketState, "stale": pq.Stale})
+	if !evaluate {
+		return nil
+	}
+	return s.EvaluateQuote(ctx, in.ID, q)
 }
 
 // RefreshSubscriptions is the adaptive bounded fallback when the provider
@@ -342,6 +357,7 @@ func (s *Service) RefreshSubscriptions(ctx context.Context) (int, error) {
 	// The collector bounds each request to 60 symbols. Chunk so active
 	// subscriptions do not become a hard provider failure.
 	total := 0
+	var errs []error
 	for start := 0; start < len(symbols); start += 50 {
 		end := start + 50
 		if end > len(symbols) {
@@ -349,17 +365,17 @@ func (s *Service) RefreshSubscriptions(ctx context.Context) (int, error) {
 		}
 		resp, err := s.Collector.Quotes(ctx, symbols[start:end])
 		if err != nil {
-			return total, err
+			return total, errors.Join(append(errs, err)...)
 		}
 		if len(resp.Errors) > 0 {
 			slog.Warn("quotes unavailable", "count", len(resp.Errors), "first", resp.Errors[0])
 		}
 		if err := s.ingestQuoteResponse(ctx, resp, true); err != nil {
-			return total, err
+			errs = append(errs, err)
 		}
 		total += len(resp.Quotes)
 	}
-	return total, nil
+	return total, errors.Join(errs...)
 }
 
 // cached decodes a stored provider response. An unreadable row counts as a miss

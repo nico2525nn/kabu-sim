@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,6 +60,70 @@ func TestStreamWithoutCurrencyNeedsASupportedVenue(t *testing.T) {
 	}
 }
 
+// Pre-market and lunch-break trades must not value accounts or fire alerts.
+func TestStreamOutsideTheRegularSessionIsLeftOut(t *testing.T) {
+	e := newEnv(t, rules.Easy, "1000")
+	ctx := context.Background()
+	if _, err := e.svc.CreateAlert(ctx, e.user.ID, e.inst.ID, "BELOW", "900", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		at   time.Time
+		want string
+	}{
+		{time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC), "1000"},  // 12:00 JST
+		{time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC), "1000"},  // 17:00 JST
+		{time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC), "1000"}, // 08:00 JST
+		{time.Date(2026, 12, 1, 0, 0, 1, 0, time.UTC), "850"},    // 09:00 JST
+	} {
+		e.setNow(tc.at)
+		if err := e.svc.applyStreamFrame(ctx, stockStreamFrame("7203.T", "JPY", 850, tc.at)); err != nil {
+			t.Fatal(err)
+		}
+		q, err := e.store.Quote(ctx, e.inst.ID)
+		if err != nil || q.Price.String() != tc.want {
+			t.Errorf("%s: price %s, %v; want %s", tc.at, q.Price, err, tc.want)
+		}
+		alerts, err := e.store.ActiveAlertsForInstrument(ctx, e.inst.ID)
+		if err != nil || (len(alerts) == 1) != (tc.want == "1000") {
+			t.Errorf("%s: %d active alerts, %v", tc.at, len(alerts), err)
+		}
+	}
+}
+
+// One order that cannot be evaluated must not hold back the others.
+func TestAFailingOrderDoesNotStopTheRest(t *testing.T) {
+	e := newEnv(t, rules.Full, "1000")
+	ctx := context.Background()
+	var ids []string
+	for range 3 {
+		_, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
+			Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: "900", Quantity: "100", TIF: "GTC", SettlementCurrency: "JPY"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, orders[0].ID)
+	}
+	if _, err := e.svc.CreateAlert(ctx, e.user.ID, e.inst.ID, "BELOW", "900", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.DB.Exec(`UPDATE orders SET rule_version='lost' WHERE id=?`, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	err := e.svc.applyStreamFrame(ctx, stockStreamFrame("7203.T", "JPY", 850, e.now.Add(time.Second)))
+	if err == nil || !strings.Contains(err.Error(), ids[1]) {
+		t.Errorf("the failing order was not reported: %v", err)
+	}
+	for i, want := range []string{"FILLED", "ACTIVE", "FILLED"} {
+		if o, err := e.store.Order(ctx, ids[i]); err != nil || string(o.Status) != want {
+			t.Errorf("order %d is %s, %v; want %s", i, o.Status, err, want)
+		}
+	}
+	if alerts, err := e.store.ActiveAlertsForInstrument(ctx, e.inst.ID); err != nil || len(alerts) != 0 {
+		t.Errorf("alert did not fire: %v %v", alerts, err)
+	}
+}
+
 func TestMaintenancePrunesOldObservations(t *testing.T) {
 	e := newEnv(t, rules.Easy, "1000")
 	ctx := context.Background()
@@ -90,7 +155,9 @@ func TestStockPollMarketAndCurrencyMustMatchBeforeLatestOrFill(t *testing.T) {
 		Price: "850", MarketTime: e.now.Add(time.Second).Format(time.RFC3339), MarketState: "OPEN", Source: "collector"}
 	wrongMarket := wrongCurrency
 	wrongMarket.Market, wrongMarket.Currency = "US", "JPY"
-	for _, candidate := range []marketprovider.ProviderQuote{wrongCurrency, wrongMarket} {
+	noMarket, noCurrency := wrongMarket, wrongCurrency
+	noMarket.Market, noCurrency.Currency = "", ""
+	for _, candidate := range []marketprovider.ProviderQuote{wrongCurrency, wrongMarket, noMarket, noCurrency} {
 		if err := e.svc.ingestQuoteResponse(ctx, marketprovider.QuoteResponse{Quotes: []marketprovider.ProviderQuote{candidate}}, true); err != nil {
 			t.Fatal(err)
 		}

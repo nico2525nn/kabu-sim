@@ -182,7 +182,7 @@ function InstrumentDetails({ instrumentId }: { instrumentId: string }) {
           <Button className="buy" disabled={!canTrade} onClick={() => openTrade('BUY')}>買う</Button>
           <Button className="sell" variant="sell" disabled={!canTrade} onClick={() => openTrade('SELL')}>売る</Button>
         </div>
-        <span className="fine-print">{selectedAccount?.mode === 'EASY' ? 'かんたん：金額を指定して表示価格で即時に約定' : '本格：成行・指値・逆指値・信用・OCO'}</span>
+        <span className="fine-print">{selectedAccount?.mode === 'EASY' ? 'かんたん：金額を指定して最新の価格で即時に約定' : '本格：成行・指値・逆指値・信用・OCO'}</span>
       </> : <Link className="text-link" to="/">口座を選ぶ</Link>}
     </section>
   )

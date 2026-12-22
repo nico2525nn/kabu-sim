@@ -187,11 +187,24 @@ func (s *Store) UpsertQuote(ctx context.Context, q Quote, rawJSON string) error 
 // MaxQuoteClockSkew tolerates small differences between provider and local clocks.
 const MaxQuoteClockSkew = 2 * time.Minute
 
-// UpsertQuoteOrdered preserves the latest event-time quote. An older market
-// timestamp arriving later is recorded as history (for audit/correction
-// analysis) but cannot become the latest price or drive execution. Equal
-// timestamps remain correctable.
+// UpsertQuoteOrdered stores a full quote and reports whether its price became
+// the latest one. The price and the day's figures (previous close, range, volume,
+// market state) have separate clocks: the live stream moves only the price, so a
+// polled quote with an older price can still carry the newest daily figures.
+//
+// An older price arriving later is recorded as history but cannot become the
+// latest price or drive execution. Equal timestamps remain correctable.
 func (s *Store) UpsertQuoteOrdered(ctx context.Context, q Quote, rawJSON string) (bool, error) {
+	return s.upsertQuote(ctx, q, rawJSON, true)
+}
+
+// UpsertPriceOrdered is UpsertQuoteOrdered for a source without daily figures.
+// The stored ones stay as they are.
+func (s *Store) UpsertPriceOrdered(ctx context.Context, q Quote, rawJSON string) (bool, error) {
+	return s.upsertQuote(ctx, q, rawJSON, false)
+}
+
+func (s *Store) upsertQuote(ctx context.Context, q Quote, rawJSON string, daily bool) (accepted bool, err error) {
 	now := s.now()
 	future := now.Add(MaxQuoteClockSkew)
 	if q.MarketTime.IsZero() || q.MarketTime.After(future) {
@@ -206,23 +219,38 @@ func (s *Store) UpsertQuoteOrdered(ctx context.Context, q Quote, rawJSON string)
 	if q.Source == "" {
 		q.Source = "unknown"
 	}
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO quotes(instrument_id,price,previous_close,day_high,day_low,volume,currency,market_time,provider_time,received_at,source,price_basis,market_state,stale,raw_json)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(instrument_id) DO UPDATE SET price=excluded.price,previous_close=excluded.previous_close,day_high=excluded.day_high,
-		day_low=excluded.day_low,volume=excluded.volume,currency=excluded.currency,market_time=excluded.market_time,provider_time=excluded.provider_time,
-		received_at=excluded.received_at,source=excluded.source,price_basis=excluded.price_basis,market_state=excluded.market_state,stale=excluded.stale,raw_json=excluded.raw_json
-		WHERE julianday(excluded.market_time) >= julianday(quotes.market_time) OR julianday(quotes.market_time)>julianday(?)`,
-		q.InstrumentID, decs(q.Price), decs(q.PreviousClose), decs(q.DayHigh), decs(q.DayLow), decs(q.Volume), q.Currency,
-		fmtTime(q.MarketTime), fmtTime(q.ProviderTime), fmtTime(q.ReceivedAt), q.Source, q.PriceBasis, q.MarketState, boolInt(q.Stale), rawJSON, fmtTime(future))
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO observations(instrument_id,price,currency,market_time,provider_time,received_at,source,price_basis,stale)
-		SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM observations WHERE instrument_id=? AND market_time=? AND price=? AND source=?)`,
-		q.InstrumentID, decs(q.Price), q.Currency, fmtTime(q.MarketTime), fmtTime(q.ProviderTime), fmtTime(q.ReceivedAt), q.Source, q.PriceBasis, boolInt(q.Stale),
-		q.InstrumentID, fmtTime(q.MarketTime), decs(q.Price), q.Source)
-	return n > 0, err
+	marketTime, providerTime, receivedAt := fmtSortable(q.MarketTime), fmtSortable(q.ProviderTime), fmtSortable(q.ReceivedAt)
+	err = s.Tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `INSERT INTO quotes(instrument_id,price,currency,market_time,provider_time,received_at,source,price_basis,stale,raw_json)
+			VALUES(?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(instrument_id) DO UPDATE SET price=excluded.price,currency=excluded.currency,market_time=excluded.market_time,
+			provider_time=excluded.provider_time,received_at=excluded.received_at,source=excluded.source,price_basis=excluded.price_basis,
+			stale=excluded.stale,raw_json=excluded.raw_json
+			WHERE excluded.market_time>=quotes.market_time OR quotes.market_time>?`,
+			q.InstrumentID, decs(q.Price), q.Currency, marketTime, providerTime, receivedAt, q.Source, q.PriceBasis, boolInt(q.Stale), rawJSON, fmtSortable(future))
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		accepted = n > 0
+		if daily {
+			if _, err := tx.ExecContext(ctx, `UPDATE quotes SET previous_close=?,day_high=?,day_low=?,volume=?,market_state=?,daily_time=?
+				WHERE instrument_id=? AND (?>=daily_time OR daily_time>?)`,
+				decs(q.PreviousClose), decs(q.DayHigh), decs(q.DayLow), decs(q.Volume), q.MarketState, marketTime,
+				q.InstrumentID, marketTime, fmtSortable(future)); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO observations(instrument_id,price,currency,market_time,provider_time,received_at,source,price_basis,stale)
+			SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM observations WHERE instrument_id=? AND market_time=? AND price=? AND source=?)`,
+			q.InstrumentID, decs(q.Price), q.Currency, marketTime, providerTime, receivedAt, q.Source, q.PriceBasis, boolInt(q.Stale),
+			q.InstrumentID, marketTime, decs(q.Price), q.Source)
+		return err
+	})
+	return accepted && err == nil, err
 }
 
 func scanQuote(row interface{ Scan(...any) error }) (Quote, error) {
@@ -297,7 +325,7 @@ func (s *Store) quotes(ctx context.Context, q querier, ids []string) (map[string
 // per call so that a large backlog never holds the only connection for long.
 func (s *Store) PruneObservations(ctx context.Context, cutoff time.Time) error {
 	_, err := s.DB.ExecContext(ctx, `DELETE FROM observations WHERE id IN (
-		SELECT id FROM observations WHERE received_at<? ORDER BY received_at LIMIT 5000)`, fmtTime(cutoff))
+		SELECT id FROM observations WHERE received_at<? ORDER BY received_at LIMIT 5000)`, fmtSortable(cutoff))
 	return err
 }
 

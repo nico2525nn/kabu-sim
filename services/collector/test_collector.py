@@ -102,8 +102,7 @@ class FakeTicker:
             "Adj Close": [52.5], "Volume": [1000], "Dividends": [0.0], "Stock Splits": [0.0],
         }, index=idx)
 
-    @property
-    def info(self):
+    def get_history_metadata(self):
         return {"currency": "JPY"}
 
     @property
@@ -113,6 +112,37 @@ class FakeTicker:
     @property
     def dividends(self):
         return pd.Series([10.0], index=pd.DatetimeIndex([pd.Timestamp("2026-06-01", tz="Asia/Tokyo")]))
+
+
+def test_currency_is_never_guessed():
+    assert collector._currency("005930.KS", {"currency": "KRW"}) == "KRW"
+    assert collector._currency("7203.T", {}) == "JPY"
+    assert collector._currency("USDJPY=X", None) == "JPY"
+    for unknown in ("AAPL", "005930.KS", "EURUSD=X"):
+        assert collector._currency(unknown, {}) == ""
+    assert collector._quote_from_info("AAPL", {"regularMarketPrice": 1.0}, "now")["currency"] == ""
+
+
+def test_bars_and_actions_take_the_currency_from_the_chart(monkeypatch):
+    class Seoul(FakeTicker):
+        splits = None
+
+        def get_history_metadata(self):
+            return {"currency": "KRW"}
+
+    class Unknown(Seoul):
+        def get_history_metadata(self):
+            raise RuntimeError("no metadata")
+
+    for ticker, want in ((Seoul, "KRW"), (Unknown, "")):
+        monkeypatch.setattr(collector.yf, "Ticker", ticker)
+        collector.cache._data.clear()
+        assert client.get("/internal/bars?symbol=005930.KS&range=5d&interval=1d", headers=H).json()["currency"] == want
+        actions = client.get("/internal/corporate-actions?symbol=005930.KS", headers=H).json()["actions"]
+        assert [a["currency"] for a in actions] == [want] * 2
+        expires, _ = collector.cache._data["corpactions:005930.KS"]
+        # An unknown currency is asked again soon.
+        assert (expires - time.monotonic() <= collector.PARTIAL_TTL) == (want == "")
 
 
 def test_bars_split_and_total_return_labels(monkeypatch):

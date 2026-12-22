@@ -169,17 +169,19 @@ func (s *Service) applyStreamFrame(ctx context.Context, f marketprovider.StreamF
 	} else if feedCurrency != strings.ToUpper(string(in.Currency)) {
 		return fmt.Errorf("stream quote currency %s does not match instrument %s", feedCurrency, in.Currency)
 	}
-	// The stream carries only the price. Without the stored day range the row
-	// would be overwritten with zeros, so only a first quote may lack it.
-	existing, err := s.Store.Quote(ctx, in.ID)
-	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+	// Prices are those of the regular session, as polling reports them. The stream
+	// also sends pre-market and after-hours trades, which would otherwise value
+	// accounts, fire alerts and issue margin calls while no order can fill.
+	if open, _, _, _ := s.Rules.SessionAt(in.Market, mt); !open {
+		return nil
+	}
+	accepted, err := s.Store.UpsertPriceOrdered(ctx, storage.Quote{InstrumentID: in.ID, Price: price, Currency: in.Currency,
+		MarketTime: mt, ProviderTime: mt, ReceivedAt: received, Source: "collector-stream", PriceBasis: "TRADED"}, streamRaw(f))
+	if err != nil || !accepted {
 		return err
 	}
-	q := storage.Quote{InstrumentID: in.ID, Price: price, Currency: in.Currency, PreviousClose: existing.PreviousClose,
-		DayHigh: existing.DayHigh, DayLow: existing.DayLow, Volume: existing.Volume, MarketTime: mt, ProviderTime: mt,
-		ReceivedAt: received, Source: "collector-stream", PriceBasis: "TRADED", MarketState: existing.MarketState, Stale: false}
-	accepted, err := s.Store.UpsertQuoteOrdered(ctx, q, streamRaw(f))
-	if err != nil || !accepted {
+	q, err := s.Store.Quote(ctx, in.ID)
+	if err != nil {
 		return err
 	}
 	_ = s.Store.RecordLatency(ctx, in.ID, "collector-stream", "stream", mt, received, s.now())

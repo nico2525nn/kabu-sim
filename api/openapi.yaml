@@ -252,7 +252,7 @@ paths:
               required: [quantity, price, expectedVersion]
               properties:
                 quantity: {type: string, description: Exact quantity from the confirmed estimate}
-                price: {type: string, description: Native price from the confirmed estimate}
+                price: {type: string, description: Native price from the confirmed estimate. The sale fills at the current price; more than 0.5% away from this one returns 409}
                 expectedVersion: {type: integer, minimum: 1}
                 memo: {type: string}
       responses:
@@ -490,8 +490,8 @@ components:
         memo: {type: string, maxLength: 140}
         validUntil: {type: string, format: date-time}
         expectedVersion: {type: integer}
-        expectedPrice: {type: string, description: easy only; confirmed price. A different current price returns 409 PRICE_CHANGED}
-        expectedFxRate: {type: string, description: easy US only; the fxRate of the confirmed estimate. A different rate returns 409 PRICE_CHANGED}
+        expectedPrice: {type: string, description: easy only; confirmed price. The order fills at the current price; more than 0.5% away from this one returns 409 PRICE_CHANGED}
+        expectedFxRate: {type: string, description: easy US only; the fxRate of the confirmed estimate. More than 0.5% away from it returns 409 PRICE_CHANGED}
     TransferInput:
       type: object
       required: [fromAccountId, toAccountId]

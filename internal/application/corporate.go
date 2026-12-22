@@ -80,8 +80,14 @@ func (s *Service) RefreshCorporateActions(ctx context.Context) error {
 					pay = ""
 				}
 			}
+			// A split is only a ratio, but cash in an unknown currency must not be
+			// paid out as if it were the listing's.
 			currency := money.Currency(item.Currency)
 			if !currency.Valid() {
+				if item.Type == "DIVIDEND" {
+					slog.Warn("corporate action skipped", "instrument", id, "type", item.Type, "date", ex, "currency", item.Currency)
+					continue
+				}
 				currency = in.Currency
 			}
 			switch item.Type {

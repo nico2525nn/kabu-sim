@@ -47,12 +47,16 @@ func (s *Store) SetFX(ctx context.Context, rate decimal.Decimal, marketTime, sou
 	if !rate.IsPositive() {
 		return errors.New("invalid FX rate")
 	}
+	mt, err := time.Parse(time.RFC3339Nano, marketTime)
+	if err != nil {
+		return err
+	}
 	now := s.now()
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO quotes(instrument_id,price,previous_close,currency,market_time,provider_time,received_at,source,price_basis,market_state,raw_json)
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO quotes(instrument_id,price,previous_close,currency,market_time,provider_time,received_at,source,price_basis,market_state,raw_json)
 		VALUES('FX:USDJPY',?, '0','JPY',?,?,?,?, 'TRADED','OPEN', '{}')
 		ON CONFLICT(instrument_id) DO UPDATE SET price=excluded.price,market_time=excluded.market_time,provider_time=excluded.provider_time,
 		received_at=excluded.received_at,source=excluded.source,price_basis=excluded.price_basis,market_state='OPEN',stale=0`,
-		rate.String(), marketTime, marketTime, fmtTime(now), source)
+		rate.String(), fmtSortable(mt), fmtSortable(mt), fmtSortable(now), source)
 	return err
 }
 
@@ -77,8 +81,8 @@ func (s *Store) SetFXOrdered(ctx context.Context, rate decimal.Decimal, marketTi
 		VALUES('FX:USDJPY',?, '0','JPY',?,?,?,?, 'TRADED','OPEN',?, '{}')
 		ON CONFLICT(instrument_id) DO UPDATE SET price=excluded.price,market_time=excluded.market_time,provider_time=excluded.provider_time,
 		received_at=excluded.received_at,source=excluded.source,price_basis=excluded.price_basis,market_state='OPEN',stale=excluded.stale
-		WHERE julianday(excluded.market_time) >= julianday(quotes.market_time) OR julianday(quotes.market_time)>julianday(?)`,
-		rate.String(), marketTime, marketTime, fmtTime(now), source, boolInt(stale), fmtTime(future))
+		WHERE excluded.market_time>=quotes.market_time OR quotes.market_time>?`,
+		rate.String(), fmtSortable(mt), fmtSortable(mt), fmtSortable(now), source, boolInt(stale), fmtSortable(future))
 	if err != nil {
 		return false, err
 	}

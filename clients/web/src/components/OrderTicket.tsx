@@ -268,8 +268,8 @@ export function OrderTicket({
 
   const review = () => {
     if (!estimateFresh || !estimate || !estimatedInput || previous) return
-    // Easy orders fill at the confirmed price; the server rejects the
-    // command with PRICE_CHANGED instead of silently using a newer quote.
+    // Easy orders fill at the latest price. The server answers PRICE_CHANGED
+    // when it is no longer close to the one confirmed here.
     const command: OrderInput = estimatedInput.type === 'easy'
       ? { ...estimatedInput, expectedPrice: estimate.price,
         ...(estimate.currency === 'USD' && estimate.fxRate ? { expectedFxRate: estimate.fxRate } : {}) }
@@ -451,7 +451,7 @@ export function OrderTicket({
             <div><dt>銘柄</dt><dd>{frozenTarget?.symbol ?? instrument.localSymbol} {frozenTarget?.name ?? instrument.name}</dd></div>
             <div><dt>売買</dt><dd>{orderIntentLabel(frozen.estimate.product, frozen.estimate.side, frozen.input.effect ?? frozen.estimate.effect)}{frozen.input.type !== 'easy' ? ` · ${orderTypeLabel(frozen.estimate.type)}` : ''}</dd></div>
             <div><dt>受付</dt><dd>{frozen.input.type === 'easy'
-              ? '表示価格で即時'
+              ? '最新の価格で即時'
               : !frozen.estimate.marketOpen
                 ? (frozen.estimate.type === 'MARKET'
                   ? `次の取引に予約${frozen.estimate.nextOpen ? `（${formatTime(frozen.estimate.nextOpen)}）` : ''}`

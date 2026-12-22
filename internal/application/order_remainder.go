@@ -15,9 +15,9 @@ import (
 // SellRemainder sells only the fractional part of a spot holding. It is
 // available after any mode change and does not require easy mode.
 //
-// It executes the confirmed estimate snapshot: when quantity,
-// price or expectedVersion are supplied they must still match the current
-// holding/quote/account version inside this transaction boundary.
+// It executes the confirmed estimate: when quantity or expectedVersion are
+// supplied they must still match, and price must be close to the latest quote,
+// inside this transaction boundary. The sale fills at the latest quote.
 func (s *Service) SellRemainder(ctx context.Context, userID, accountID, instrumentID, memo, quantity, price string, expectedVersion int, cmd *storage.IdemCommand) (storage.Order, storage.Fill, error) {
 	// Fields in the order of the handler's response: a repeat gets the same bytes.
 	type receipt struct {
@@ -63,8 +63,12 @@ func (s *Service) SellRemainder(ctx context.Context, userID, accountID, instrume
 	if err != nil {
 		return storage.Order{}, storage.Fill{}, err
 	}
-	if confirmed, err := money.ParseNumber(price); price != "" && (err != nil || !confirmed.Equal(quote.Price)) {
-		return storage.Order{}, storage.Fill{}, storage.Err("PRICE_CHANGED", "価格が変わりました。再確認してください", 409)
+	// Without a confirmed price the one read here must hold.
+	confirmed := quote.Price
+	if price != "" {
+		if confirmed, err = money.ParseNumber(price); err != nil || !nearConfirmed(confirmed, quote.Price) {
+			return storage.Order{}, storage.Fill{}, priceChangedErr()
+		}
 	}
 	fx, ferr := s.fxRate(ctx)
 	if ferr != nil {
@@ -135,13 +139,13 @@ func (s *Service) SellRemainder(ctx context.Context, userID, accountID, instrume
 		if txQuote.MarketTime.After(s.now().Add(storage.MaxQuoteClockSkew)) {
 			return storage.Err("QUOTE_UNAVAILABLE", "価格時刻が不正です。価格を更新してください。", 503)
 		}
-		if !txQuote.Price.Equal(quote.Price) {
-			return storage.Err("PRICE_CHANGED", "価格が変わりました。再確認してください", 409)
+		if !nearConfirmed(confirmed, txQuote.Price) {
+			return priceChangedErr()
 		}
 		if err := s.Store.InsertOrderTx(ctx, tx, &o); err != nil {
 			return err
 		}
-		q := quote
+		q := txQuote
 		q.ReceivedAt = now
 		fill, err := s.executeFillTx(ctx, tx, &o, q, "SELL_REMAINDER", q.Price)
 		if err != nil {

@@ -27,12 +27,12 @@ type MaintenanceReport struct {
 	Errors          []string  `json:"errors"`
 }
 
-// RunMaintenance is invoked by the in-process scheduler. It is intentionally
-// idempotent: repeated runs do not duplicate calls, notifications or fills.
 // observationRetention covers the only reader: an OCO decision looks back to the
 // start of the current session.
 const observationRetention = 48 * time.Hour
 
+// RunMaintenance is invoked by the in-process scheduler. It is intentionally
+// idempotent: repeated runs do not duplicate calls, notifications or fills.
 func (s *Service) RunMaintenance(ctx context.Context) MaintenanceReport {
 	rep := MaintenanceReport{At: s.now()}
 	accounts, err := s.Store.AllAccounts(ctx)

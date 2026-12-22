@@ -176,9 +176,27 @@ func (s *Service) estimateView(ec estimateContext, in OrderInput) OrderEstimate 
 	return view
 }
 
+// errPriceMoved means a price or rate changed between reading it and committing.
+var errPriceMoved = errors.New("price moved before the commit")
+
 // PlaceEasy executes an immediate amount-based cash order. It is deliberately
 // separate from full orders: no limit/stop semantics, no margin opening.
+//
+// A live price can change while the order is being placed. The order is then
+// rebuilt at the new price, which must still be close to the confirmed one.
 func (s *Service) PlaceEasy(ctx context.Context, userID string, in OrderInput, cmd *storage.IdemCommand) (OrderEstimate, storage.Order, storage.Fill, error) {
+	for attempt := 0; ; attempt++ {
+		view, order, fill, err := s.placeEasy(ctx, userID, in, cmd)
+		if !errors.Is(err, errPriceMoved) {
+			return view, order, fill, err
+		}
+		if attempt == 4 {
+			return view, order, fill, priceChangedErr()
+		}
+	}
+}
+
+func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, cmd *storage.IdemCommand) (OrderEstimate, storage.Order, storage.Fill, error) {
 	type receipt struct {
 		Estimate OrderEstimate `json:"estimate"`
 		Fill     storage.Fill  `json:"fill"`
@@ -204,8 +222,8 @@ func (s *Service) PlaceEasy(ctx context.Context, userID string, in OrderInput, c
 		}
 		return s.estimateView(ec, in), storage.Order{}, storage.Fill{}, storage.Err("ORDER_NOT_SUBMITTABLE", msg, 409)
 	}
-	if (strings.TrimSpace(in.ExpectedPrice) != "" && !ec.n.expectedPrice.Equal(ec.quote.Price)) ||
-		(strings.TrimSpace(in.ExpectedFXRate) != "" && !ec.n.expectedFXRate.Equal(ec.estimate.FXRate)) {
+	if (strings.TrimSpace(in.ExpectedPrice) != "" && !nearConfirmed(ec.n.expectedPrice, ec.quote.Price)) ||
+		(strings.TrimSpace(in.ExpectedFXRate) != "" && !nearConfirmed(ec.n.expectedFXRate, ec.estimate.FXRate)) {
 		return s.estimateView(ec, in), storage.Order{}, storage.Fill{}, priceChangedErr()
 	}
 	now := s.now()
@@ -239,20 +257,20 @@ func (s *Service) PlaceEasy(ctx context.Context, userID string, in OrderInput, c
 			return err
 		}
 		if !quote.Price.Equal(ec.quote.Price) {
-			return priceChangedErr()
+			return errPriceMoved
 		}
 		if !s.easyQuoteEligible(quote, ec.in.Market, s.now()) {
 			return s.staleEasyQuoteErr(409, ec.in.Market)
 		}
 		// executeFillTx re-reads the mid rate inside this transaction. It must
-		// be the mid the confirmed estimate was built from.
+		// be the mid this estimate was built from.
 		if ec.in.Currency == money.USD {
 			fxNow, err := s.Store.FXRateTx(ctx, tx)
 			if err != nil {
 				return err
 			}
 			if !fxNow.Equal(ec.fx) {
-				return priceChangedErr()
+				return errPriceMoved
 			}
 		}
 		if err := s.Store.InsertOrderTx(ctx, tx, &order); err != nil {
@@ -293,6 +311,15 @@ func (s *Service) staleEasyQuoteErr(status int, market rules.Market) error {
 		return storage.Err("QUOTE_STALE", "直近の取引がないため、今は金額指定で注文できません。取引時間外は最後に取得した価格で注文できます。", status)
 	}
 	return storage.Err("QUOTE_STALE", "表示価格が古すぎます。価格を更新してください。", status)
+}
+
+// confirmedPriceTolerance is how far a price or rate may move from the one the
+// user confirmed. Live prices change every second, so an exact match would refuse
+// most orders. The fill always uses the current price, never the confirmed one.
+var confirmedPriceTolerance = decimal.RequireFromString("0.005")
+
+func nearConfirmed(confirmed, current decimal.Decimal) bool {
+	return current.Sub(confirmed).Abs().LessThanOrEqual(confirmed.Mul(confirmedPriceTolerance))
 }
 
 func priceChangedErr() error {

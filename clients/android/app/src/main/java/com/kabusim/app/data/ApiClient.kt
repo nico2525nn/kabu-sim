@@ -243,7 +243,7 @@ data class OrderInput(
     val settlementCurrency: String? = null,
     val memo: String? = null,
     val expectedVersion: Int? = null,
-    /** Easy orders: the price / mid FX rate the user confirmed (server answers PRICE_CHANGED otherwise). */
+    /** Easy orders: the price / FX rate the user confirmed (the server answers PRICE_CHANGED if it moved too far). */
     val expectedPrice: String? = null,
     val expectedFxRate: String? = null,
 )

@@ -981,3 +981,21 @@ func TestLateSplitMarginAccrualIsPreserved(t *testing.T) {
 	}
 	_ = p
 }
+
+// Cash in a currency the provider did not name, or that this app does not hold,
+// must not be paid as if it were the listing's. A split needs no currency.
+func TestDividendWithoutAKnownCurrencyIsNotPaid(t *testing.T) {
+	e := newEnv(t, rules.Easy, "1000")
+	e.easyBuy("100000")
+	e.setNow(nextDay(e.now))
+	before := totalDividendCash(t, e)
+	ingestCorporateJSON(t, e, "7203.T", dividendItem("", "10", "")+","+dividendItem("", "10", "KRW")+
+		`,{"type":"SPLIT","exDate":"2026-12-01","ratio":"2","currency":"","source":"test"}`)
+	if got := totalDividendCash(t, e).Sub(before); !got.IsZero() {
+		t.Errorf("paid %s", got)
+	}
+	var kinds string
+	if err := e.store.DB.QueryRow(`SELECT group_concat(action_type||currency) FROM corporate_actions WHERE instrument_id=?`, e.inst.ID).Scan(&kinds); err != nil || kinds != "SPLITJPY" {
+		t.Errorf("stored %q, %v", kinds, err)
+	}
+}

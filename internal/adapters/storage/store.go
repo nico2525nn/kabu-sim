@@ -116,6 +116,7 @@ func (s *Store) migrate() error {
 		{"margin_collateral_events", "operation_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"margin_accrual_events", "operation_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"performance_flow_events", "operation_seq", "INTEGER NOT NULL DEFAULT 0"},
+		{"quotes", "daily_time", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, c := range compat {
 		ok, err := s.hasColumn(c.table, c.column)
@@ -130,6 +131,9 @@ func (s *Store) migrate() error {
 	}
 	if _, err := s.DB.Exec(`UPDATE margin_positions SET lot_id=id WHERE lot_id=''`); err != nil {
 		return fmt.Errorf("backfill margin lot ids: %w", err)
+	}
+	if err := s.normalizeQuoteTimes(); err != nil {
+		return fmt.Errorf("normalize quote times: %w", err)
 	}
 	if err := s.migratePerformanceFlowAdjustments(); err != nil {
 		return err
@@ -166,6 +170,45 @@ func (s *Store) migrate() error {
 	}
 	_, err = s.DB.Exec(`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, ?)`, s.nowString())
 	return err
+}
+
+// normalizeQuoteTimes rewrites the times that earlier versions stored with a
+// varying width, which would not compare correctly with new ones. Observations
+// are not rewritten: they are many, short-lived, and differ only within a second.
+func (s *Store) normalizeQuoteTimes() error {
+	rows, err := s.DB.Query(`SELECT instrument_id,market_time,provider_time,received_at FROM quotes
+		WHERE length(market_time)<>30 OR length(provider_time) NOT IN (0,30) OR length(received_at)<>30`)
+	if err != nil {
+		return err
+	}
+	var updates [][]any
+	for rows.Next() {
+		var id string
+		var stored [3]string
+		if err := rows.Scan(&id, &stored[0], &stored[1], &stored[2]); err != nil {
+			rows.Close()
+			return err
+		}
+		args := make([]any, 0, 4)
+		for _, text := range stored {
+			// An unreadable time stays as it is: reading that quote reports it,
+			// and one damaged price must not keep the server from starting.
+			if t, err := time.Parse(time.RFC3339Nano, text); err == nil {
+				text = fmtSortable(t)
+			}
+			args = append(args, text)
+		}
+		updates = append(updates, append(args, id))
+	}
+	if err := closeRows(rows); err != nil {
+		return err
+	}
+	for _, args := range updates {
+		if _, err := s.DB.Exec(`UPDATE quotes SET market_time=?,provider_time=?,received_at=? WHERE instrument_id=?`, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) seedRuleProfile() error {
@@ -261,6 +304,16 @@ func fmtTime(t time.Time) string {
 		return ""
 	}
 	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// fmtSortable writes a time of the quotes and observations tables. Its fixed width
+// makes text order equal to time order, so SQL compares the plain columns and
+// their indexes apply. fmtTime drops trailing zeros and does not have that.
+func fmtSortable(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
 }
 
 func nullTime(t time.Time) any {

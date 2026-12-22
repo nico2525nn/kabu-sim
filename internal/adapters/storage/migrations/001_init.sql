@@ -177,6 +177,7 @@ CREATE TABLE IF NOT EXISTS quotes (
   source TEXT NOT NULL,
   price_basis TEXT NOT NULL,
   market_state TEXT NOT NULL DEFAULT '',
+  daily_time TEXT NOT NULL DEFAULT '',
   stale INTEGER NOT NULL DEFAULT 0,
   raw_json TEXT NOT NULL DEFAULT '{}'
 );

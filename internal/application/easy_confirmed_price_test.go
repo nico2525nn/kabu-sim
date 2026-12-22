@@ -13,8 +13,8 @@ import (
 	"kabu-sim/internal/domain/rules"
 )
 
-// The easy review promises "表示価格で即時". A quote that moved between the
-// confirmation and the submit must be re-confirmed, never filled silently.
+// A quote that moved far between the confirmation and the submit must be
+// re-confirmed, never filled silently.
 func TestEasyOrderRejectsPriceThatMovedAfterConfirmation(t *testing.T) {
 	e := newEnv(t, rules.Easy, "1000")
 	ctx := context.Background()
@@ -192,5 +192,54 @@ func TestEasyCommandRechecksPriceInsideCommit(t *testing.T) {
 	}
 	if _, _, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, in, nil); appErrCode(err) != "PRICE_CHANGED" || fill.ID != "" || !moved {
 		t.Fatalf("order filled after the quote moved: %v (%+v)", err, fill)
+	}
+}
+
+// Live prices tick every second. A small move fills at the latest price, for the
+// quantity that price buys, whether it came before the order or during it.
+func TestEasyOrderFillsAtTheLatestPriceAfterASmallMove(t *testing.T) {
+	for _, tc := range []struct {
+		price  string
+		during bool
+		code   string
+	}{
+		{"1005", false, ""}, {"995", false, ""}, {"1005", true, ""}, {"1005.1", false, "PRICE_CHANGED"}, {"994.9", true, "PRICE_CHANGED"},
+	} {
+		e := newEnv(t, rules.Easy, "1000")
+		ctx := context.Background()
+		in := OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", AmountJPY: "10000", Type: "easy", ExpectedPrice: "1000"}
+		quote, err := e.store.Quote(ctx, e.inst.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quote.Price = decimal.RequireFromString(tc.price)
+		move := func() {
+			if err := e.store.UpsertQuote(ctx, quote, "{}"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tc.during {
+			moved := false
+			e.svc.Now = func() time.Time {
+				if !moved {
+					moved = true
+					move()
+				}
+				return e.now
+			}
+		} else {
+			move()
+		}
+		view, order, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, in, nil)
+		if appErrCode(err) != tc.code {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+		if tc.code != "" {
+			continue
+		}
+		want := decimal.NewFromInt(10000).Div(quote.Price).RoundFloor(6)
+		if !fill.Price.Equal(quote.Price) || !fill.Quantity.Equal(want) || !order.Quantity.Equal(want) || view.Price != tc.price {
+			t.Errorf("%+v: filled %s x %s (view %s), want %s x %s", tc, fill.Price, fill.Quantity, view.Price, quote.Price, want)
+		}
 	}
 }

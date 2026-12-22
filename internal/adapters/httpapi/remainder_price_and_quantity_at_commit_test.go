@@ -145,6 +145,24 @@ func TestRemainderQuoteMustBeCheckedAtCommit(t *testing.T) {
 	}
 }
 
+// A small move does not stop the sale, which fills at the latest price.
+func TestRemainderFillsAtTheLatestPriceAfterASmallMove(t *testing.T) {
+	f := newRemainderCommitFixture(t)
+	quote, err := f.store.Quote(context.Background(), "JP:7203")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote.Price = quote.Price.Mul(decimal.RequireFromString("1.004"))
+	code, body := f.runWithMutation(t, func() {
+		if err := f.store.UpsertQuote(context.Background(), quote, "{}"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if code != 200 || !strings.Contains(string(body), `"price":"`+quote.Price.String()+`"`) {
+		t.Fatalf("want a fill at %s, got %d %s", quote.Price, code, body)
+	}
+}
+
 // A holding change between confirmation and the transaction must be rejected
 // even when the account version was not bumped (as ordinary trades do).
 func TestRemainderQuantityMustBeCheckedAtCommit(t *testing.T) {

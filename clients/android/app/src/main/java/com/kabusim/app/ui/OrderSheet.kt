@@ -515,7 +515,7 @@ private fun OrderForm(
                     val intent = orderIntentLabel(review.product, review.side, review.effect)
                     ReviewRow("売買", if (command.type == "easy") intent else "$intent · ${typeLabel(review.type)}")
                     ReviewRow("受付", when {
-                        command.type == "easy" -> "表示価格で即時"
+                        command.type == "easy" -> "最新の価格で即時"
                         !review.marketOpen -> if (review.type == "MARKET") "次の取引に予約" else "次の取引に予約（条件成立時）"
                         review.type == "MARKET" -> "取引時間内に成行"
                         else -> "条件成立時に約定"

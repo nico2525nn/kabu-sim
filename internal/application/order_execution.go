@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -165,117 +164,123 @@ func (s *Service) activateChildrenTx(ctx context.Context, tx *sql.Tx, parent *st
 // EvaluateQuote processes a newly received observation. It intentionally uses
 // only orders open at that observation; it never seeks historical bars to
 // backfill a fill except for the explicit OCO ambiguity policy.
+//
+// Each order, OCO group and alert stands alone: one that fails is reported and
+// the rest are still evaluated.
 func (s *Service) EvaluateQuote(ctx context.Context, instrumentID string, q storage.Quote) error {
 	orders, err := s.Store.OpenOrdersForInstrument(ctx, instrumentID)
 	if err != nil {
-		return err
+		return errors.Join(err, s.evaluateAlerts(ctx, instrumentID, q))
 	}
-	if len(orders) == 0 {
-		return s.evaluateAlerts(ctx, instrumentID, q)
-	}
+	var errs []error
 	groups := map[string][]storage.Order{}
-	singles := []storage.Order{}
 	for _, o := range orders {
 		if o.OCOGroup != "" {
 			groups[o.OCOGroup] = append(groups[o.OCOGroup], o)
-		} else {
-			singles = append(singles, o)
-		}
-	}
-	open, _, _, _ := s.Rules.SessionAt(orders[0].Market, s.now())
-	for _, o := range singles {
-		if !open {
 			continue
 		}
-		if o.Status == trading.Pending && o.ParentID == "" && o.ExpiresAt != nil {
-			// A reserved order is activated by the next session open job; the
-			// first live observation of that session can also activate it.
-			o.Status = trading.Active
-			o.ActivatedAt = ptrTime(s.now())
+		if open, _, _, _ := s.Rules.SessionAt(o.Market, s.now()); !open {
+			continue
 		}
-		if o.ParentID != "" {
-			parent, err := s.Store.Order(ctx, o.ParentID)
-			if err != nil {
-				slog.Error("read parent order", "order", o.ID, "parent", o.ParentID, "error", err)
-				continue
-			}
-			if parent.Status != trading.Filled {
-				continue
-			}
-		}
-		var fill storage.Fill
-		var rejected *storage.Order
-		err := s.Store.Tx(ctx, func(tx *sql.Tx) error {
-			fresh, err := s.Store.OrderTx(ctx, tx, o.ID)
-			if err != nil {
-				return err
-			}
-			if !fresh.Status.Open() {
-				return nil
-			}
-			fresh.Status = trading.Active
-			filled, f, err := s.fillOrderTx(ctx, tx, &fresh, q, "OBSERVATION")
-			if err != nil {
-				var ae *storage.AppError
-				if errors.As(err, &ae) && (ae.Code == "INSUFFICIENT_CASH_AT_FILL" || ae.Code == "INSUFFICIENT_POSITION_AT_FILL") {
-					prev := fresh.Status
-					fresh.Status = trading.Rejected
-					fresh.RejectReason = ae.Message
-					if uerr := s.Store.UpdateOrderTx(ctx, tx, &fresh, "REJECTED", ae.Message); uerr != nil {
-						return uerr
-					}
-					rejected = &fresh
-					return s.Store.ReleaseReservationsTx(ctx, tx, fresh.ID, string(prev))
-				}
-				return err
-			}
-			if filled {
-				fill = f
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-		if fill.ID != "" {
-			s.notifyExecution(ctx, fill)
-		}
-		if rejected != nil {
-			s.publishObservedOrder(ctx, *rejected)
+		if err := s.evaluateOrder(ctx, o, q); err != nil {
+			errs = append(errs, fmt.Errorf("order %s: %w", o.ID, err))
 		}
 	}
-	for group := range groups {
-		forced := ""
-		if len(groups[group]) >= 2 {
-			if leg, why := s.resolveOCOBeforeTx(ctx, groups[group], q); leg != "" {
-				forced = leg + ":" + why
-			}
-		}
-		var fill storage.Fill
-		err := s.Store.Tx(ctx, func(tx *sql.Tx) error {
-			filled, f, err := s.evaluateOCOGroupTx(ctx, tx, group, q, "OBSERVATION", forced)
-			if err == nil && filled {
-				fill = f
-			}
-			return err
-		})
-		if err != nil {
-			return err
-		}
-		if fill.ID != "" {
-			s.notifyExecution(ctx, fill)
+	for group, legs := range groups {
+		if err := s.evaluateOCOGroup(ctx, group, legs, q); err != nil {
+			errs = append(errs, fmt.Errorf("OCO group %s: %w", group, err))
 		}
 	}
-	return s.evaluateAlerts(ctx, instrumentID, q)
+	return errors.Join(append(errs, s.evaluateAlerts(ctx, instrumentID, q))...)
 }
 
-func ptrTime(t time.Time) *time.Time { return &t }
+// evaluateOrder fills one order without an OCO sibling if the quote allows it. An
+// order that can no longer be paid for is rejected.
+func (s *Service) evaluateOrder(ctx context.Context, o storage.Order, q storage.Quote) error {
+	if o.ParentID != "" {
+		parent, err := s.Store.Order(ctx, o.ParentID)
+		if err != nil {
+			return fmt.Errorf("read parent %s: %w", o.ParentID, err)
+		}
+		if parent.Status != trading.Filled {
+			return nil
+		}
+	}
+	var fill storage.Fill
+	var rejected *storage.Order
+	err := s.Store.Tx(ctx, func(tx *sql.Tx) error {
+		fresh, err := s.Store.OrderTx(ctx, tx, o.ID)
+		if err != nil {
+			return err
+		}
+		if !fresh.Status.Open() {
+			return nil
+		}
+		// A reserved order is activated by the next session open job; the first
+		// live observation of that session can also activate it.
+		fresh.Status = trading.Active
+		filled, f, err := s.fillOrderTx(ctx, tx, &fresh, q, "OBSERVATION")
+		if err != nil {
+			var ae *storage.AppError
+			if errors.As(err, &ae) && (ae.Code == "INSUFFICIENT_CASH_AT_FILL" || ae.Code == "INSUFFICIENT_POSITION_AT_FILL") {
+				prev := fresh.Status
+				fresh.Status = trading.Rejected
+				fresh.RejectReason = ae.Message
+				if uerr := s.Store.UpdateOrderTx(ctx, tx, &fresh, "REJECTED", ae.Message); uerr != nil {
+					return uerr
+				}
+				rejected = &fresh
+				return s.Store.ReleaseReservationsTx(ctx, tx, fresh.ID, string(prev))
+			}
+			return err
+		}
+		if filled {
+			fill = f
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if fill.ID != "" {
+		s.notifyExecution(ctx, fill)
+	}
+	if rejected != nil {
+		s.publishObservedOrder(ctx, *rejected)
+	}
+	return nil
+}
+
+func (s *Service) evaluateOCOGroup(ctx context.Context, group string, legs []storage.Order, q storage.Quote) error {
+	forced := ""
+	if len(legs) >= 2 {
+		if leg, why := s.resolveOCOBeforeTx(ctx, legs, q); leg != "" {
+			forced = leg + ":" + why
+		}
+	}
+	var fill storage.Fill
+	err := s.Store.Tx(ctx, func(tx *sql.Tx) error {
+		filled, f, err := s.evaluateOCOGroupTx(ctx, tx, group, q, "OBSERVATION", forced)
+		if err == nil && filled {
+			fill = f
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if fill.ID != "" {
+		s.notifyExecution(ctx, fill)
+	}
+	return nil
+}
 
 func (s *Service) evaluateAlerts(ctx context.Context, instrumentID string, q storage.Quote) error {
 	alerts, err := s.Store.ActiveAlertsForInstrument(ctx, instrumentID)
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, a := range alerts {
 		hit := (a.Condition == "ABOVE" && q.Price.GreaterThanOrEqual(a.Price)) || (a.Condition == "BELOW" && q.Price.LessThanOrEqual(a.Price))
 		if !hit {
@@ -283,10 +288,10 @@ func (s *Service) evaluateAlerts(ctx context.Context, instrumentID string, q sto
 		}
 		if err := s.fireAlert(ctx, a, q.Price.String(), fmt.Sprintf("%s（%s）が %s に到達しました", s.instrumentLabel(ctx, instrumentID, a.Symbol), a.Symbol, displayPrice(q.Price, q.Currency)),
 			map[string]any{"instrumentId": instrumentID, "price": q.Price.String(), "alertId": a.ID}); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("alert %s: %w", a.ID, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Service) CancelOrder(ctx context.Context, userID, orderID string) (storage.Order, error) {

@@ -223,6 +223,27 @@ def _local_symbol(symbol: str) -> str:
     return symbol[:-2] if symbol.endswith(".T") else symbol
 
 
+def _currency(symbol: str, data: Any) -> str:
+    """The currency the provider reports, or "" when it is not known.
+
+    Never guess from the lack of a suffix: that labelled Seoul prices in won as
+    dollars. The server refuses prices without a currency.
+    """
+    reported = data.get("currency") if isinstance(data, dict) else None
+    if reported:
+        return str(reported)
+    return "JPY" if symbol.endswith(".T") or symbol in ("USDJPY=X", "JPY=X") else ""
+
+
+def _history_currency(ticker: Any, symbol: str) -> str:
+    """Currency from the chart response that the last history() call loaded."""
+    try:
+        return _currency(symbol, ticker.get_history_metadata())
+    except Exception as exc:
+        log.warning("history metadata %s: %s", symbol, exc)
+        return _currency(symbol, None)
+
+
 def _quote_from_info(symbol: str, info: dict[str, Any], fetched_at: str) -> dict[str, Any]:
     exchange = info.get("exchange") or ""
     market_time = _iso_epoch(info.get("regularMarketTime"))
@@ -241,7 +262,7 @@ def _quote_from_info(symbol: str, info: dict[str, Any], fetched_at: str) -> dict
         "dayHigh": _num(info.get("dayHigh")) or "0",
         "dayLow": _num(info.get("dayLow")) or "0",
         "volume": _intstr(info.get("volume") or info.get("regularMarketVolume")),
-        "currency": info.get("currency") or ("JPY" if symbol.endswith(".T") or symbol.endswith("=X") else "USD"),
+        "currency": _currency(symbol, info),
         "marketTime": market_time,
         "providerTime": market_time,
         "marketState": str(info.get("marketState") or ""),
@@ -275,12 +296,12 @@ def _fetch_quote(symbol: str) -> tuple[dict[str, Any] | None, dict[str, Any] | N
                     quote["price"] = price
                     quote["previousClose"] = prev or quote["previousClose"]
                     quote["currency"] = str(getattr(fi, "currency", quote["currency"]) or quote["currency"])
-                hist = _call(lambda: t.history(period="1d", interval="1m", auto_adjust=False, prepost=True))
+                hist = _call(lambda: t.history(period="1d", interval="1m", auto_adjust=False, prepost=False))
                 if hist is not None and len(hist) > 0:
                     quote["marketTime"] = _iso_index(hist.index[-1]) or quote["marketTime"]
                     quote["providerTime"] = quote["marketTime"]
                     quote["price"] = _num(hist["Close"].iloc[-1]) or quote["price"]
-                    quote["volume"] = _intstr(hist["Volume"].iloc[-1]) if "Volume" in hist else quote["volume"]
+                    quote["volume"] = _intstr(hist["Volume"].sum()) if "Volume" in hist else quote["volume"]
             except Exception as exc:
                 log.warning("quote fallback %s: %s", symbol, exc)
         if quote["price"] == "0" or not quote["marketTime"]:
@@ -435,21 +456,19 @@ async def bars(
         return cached
     try:
         t = yf.Ticker(symbol)
-        df = await _call_async(lambda: t.history(period=RANGE_MAP[range], interval=INTERVAL_MAP[interval],
-                                                auto_adjust=False, actions=True, prepost=False, timeout=20))
+
+        def load():
+            loaded = t.history(period=RANGE_MAP[range], interval=INTERVAL_MAP[interval],
+                               auto_adjust=False, actions=True, prepost=False, timeout=20)
+            return loaded, _history_currency(t, symbol)
+
+        df, currency = await _call_async(load)
         if df is None or len(df) == 0:
             return {"symbol": symbol, "interval": interval, "range": range, "adjusted": adjusted,
-                    "priceBasis": "UNKNOWN", "currency": "JPY" if symbol.endswith(".T") else "USD",
+                    "priceBasis": "UNKNOWN", "currency": _currency(symbol, None),
                     "provider": PROVIDER, "fetchedAt": _now(), "bars": [], "errors": [
                         {"symbol": symbol, "code": "NO_DATA", "message": "provider returned no bars (unlisted range or closed market)"}
                     ], "quarantined": 0}
-        info = {}
-        try:
-            info = await _call_async(lambda: t.info) or {}
-        except Exception as exc:
-            # The listing suffix still determines the currency below.
-            log.warning("info %s: %s", symbol, exc)
-        currency = info.get("currency") or ("JPY" if symbol.endswith(".T") else "USD")
         out = []
         for idx, row in df.iterrows():
             close = float(row["Close"])
@@ -477,7 +496,7 @@ async def bars(
         return result
     except Exception as exc:
         return {"symbol": symbol, "interval": interval, "range": range, "adjusted": adjusted,
-                "priceBasis": "UNKNOWN", "currency": "JPY" if symbol.endswith(".T") else "USD",
+                "priceBasis": "UNKNOWN", "currency": _currency(symbol, None),
                 "provider": PROVIDER, "fetchedAt": _now(), "bars": [], "quarantined": 0,
                 "errors": [{"symbol": symbol, "code": "BARS_FAILED", "message": str(exc)[:300]}]}
 
@@ -764,14 +783,8 @@ async def corporate_actions(
     actions: list[dict[str, Any]] = []
     try:
         t = yf.Ticker(symbol)
-        info = {}
-        try:
-            info = await _call_async(lambda: t.info) or {}
-        except Exception as exc:
-            # The listing suffix still determines the currency below.
-            log.warning("info %s: %s", symbol, exc)
-        currency = info.get("currency") or ("JPY" if symbol.endswith(".T") else "USD")
         splits = await _call_async(lambda: t.splits)
+        currency = await asyncio.to_thread(_history_currency, t, symbol)
         if splits is not None:
             for idx, ratio in splits.tail(30).items():
                 try:
@@ -779,7 +792,8 @@ async def corporate_actions(
                                     "source": PROVIDER, "currency": currency})
                 except Exception as exc:
                     log.warning("split row %s: %s", symbol, exc)
-        partial = False
+        # The server skips dividends without a currency, so ask again soon.
+        partial = not currency
         dividends = await _call_async(lambda: t.dividends)
         if dividends is not None:
             for idx, amount in dividends.tail(30).items():

@@ -40,7 +40,7 @@ type Service struct {
 	// JPListings fetches the exchange listing file; nil disables the sync.
 	JPListings func(ctx context.Context) ([]storage.JPListing, error)
 	ruleCache  sync.Map
-	// ignoredQuotes holds the refused quotes already logged.
+	// ignoredQuotes holds, per symbol, why its quotes are refused, to log it once.
 	ignoredQuotes sync.Map
 }
 

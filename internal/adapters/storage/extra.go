@@ -31,8 +31,8 @@ func (s *Store) PreviousTradedObservation(ctx context.Context, instrumentID stri
 	var marketTime timeColumn
 	err := s.DB.QueryRowContext(ctx, `SELECT price,market_time FROM observations
 		WHERE instrument_id=? AND price_basis='TRADED' AND stale=0
-		  AND julianday(market_time)>=julianday(?) AND julianday(market_time)<julianday(?) AND julianday(received_at)<=julianday(?)
-		ORDER BY julianday(market_time) DESC,id DESC LIMIT 1`, instrumentID, fmtTime(from), fmtTime(before), fmtTime(receivedBy)).Scan(&price, &marketTime)
+		  AND market_time>=? AND market_time<? AND received_at<=?
+		ORDER BY market_time DESC,id DESC LIMIT 1`, instrumentID, fmtSortable(from), fmtSortable(before), fmtSortable(receivedBy)).Scan(&price, &marketTime)
 	if err != nil {
 		return decimal.Zero, time.Time{}, err
 	}
