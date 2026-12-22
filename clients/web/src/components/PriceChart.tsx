@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { BarsResult, ChartPoint, ChartPrefs, Drawing, Mode } from '../types'
+import type { BarsResult, ChartPoint, ChartPrefs, Currency, Drawing, Mode } from '../types'
 import { intervalForRange, movingAverage, niceTicks, numericBars, rsi as rsiSeries, validChartInterval } from '../chart'
 import { formatNumber, formatPrice, formatTime } from '../format'
 import { Button, Select, ToggleButton } from '@fluentui/react-components'
@@ -18,9 +18,10 @@ const intervals = [
 ]
 
 export function PriceChart({
-  data, prefs, mode, loading, error, range, interval, onQuery, onPrefs, onRetry, settingsBusy, scope,
+  data, currency, prefs, mode, loading, error, range, interval, onQuery, onPrefs, onRetry, settingsBusy, scope,
 }: {
   data: BarsResult | null
+  currency: Currency
   prefs: ChartPrefs
   mode: Mode
   loading: boolean
@@ -275,7 +276,7 @@ export function PriceChart({
             {last ? <line x1={PAD.left} x2={PAD.left + plotW} y1={y(last.c)} y2={y(last.c)} className="last-line" /> : null}
           </svg>
           <div className="chart-legend" aria-live="polite">
-            {hover !== null && hovered && data ? <span>{formatTime(hovered.t)} · 終値 {formatPrice(hovered.c, data.currency === 'USD' ? 'USD' : 'JPY')}
+            {hover !== null && hovered && data ? <span>{formatTime(hovered.t)} · 終値 {formatPrice(hovered.c, currency)}
               {display === 'candles' ? ` · 始 ${formatNumber(hovered.o)} · 高 ${formatNumber(hovered.h)} · 安 ${formatNumber(hovered.l)}` : ''}</span> : null}
             {data?.stale ? <span>保存データ · {formatTime(data.fetchedAt)}</span> : null}
           </div>

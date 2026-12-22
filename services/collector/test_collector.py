@@ -114,6 +114,26 @@ class FakeTicker:
         return pd.Series([10.0], index=pd.DatetimeIndex([pd.Timestamp("2026-06-01", tz="Asia/Tokyo")]))
 
 
+def test_incomplete_info_takes_price_and_listing_from_the_fallback(monkeypatch):
+    class FastInfo:
+        last_price, previous_close, currency, exchange = 201.0, 200.0, "USD", "NMS"
+
+    class Incomplete(FakeTicker):
+        info = {"longName": "Apple"}
+        fast_info = FastInfo()
+
+    class NoExchange(Incomplete):
+        info = {"regularMarketPrice": 202.0, "regularMarketTime": 1795761000, "currency": "USD"}
+
+    for ticker in (Incomplete, NoExchange):
+        monkeypatch.setattr(collector.yf, "Ticker", ticker)
+        collector.cache._data.clear()
+        body = client.get("/internal/quotes?symbols=AAPL", headers=H).json()
+        quote = body["quotes"][0]
+        assert (quote["market"], quote["exchange"], quote["currency"]) == ("US", "NMS", "USD")
+        assert quote["marketTime"] and quote["price"] != "0"
+
+
 def test_currency_is_never_guessed():
     assert collector._currency("005930.KS", {"currency": "KRW"}) == "KRW"
     assert collector._currency("7203.T", {}) == "JPY"

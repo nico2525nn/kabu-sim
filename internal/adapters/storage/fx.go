@@ -81,7 +81,7 @@ func (s *Store) SetFXOrdered(ctx context.Context, rate decimal.Decimal, marketTi
 		VALUES('FX:USDJPY',?, '0','JPY',?,?,?,?, 'TRADED','OPEN',?, '{}')
 		ON CONFLICT(instrument_id) DO UPDATE SET price=excluded.price,market_time=excluded.market_time,provider_time=excluded.provider_time,
 		received_at=excluded.received_at,source=excluded.source,price_basis=excluded.price_basis,market_state='OPEN',stale=excluded.stale
-		WHERE excluded.market_time>=quotes.market_time OR quotes.market_time>?`,
+		WHERE `+quoteNotOlder+` OR quotes.market_time>?`,
 		rate.String(), fmtSortable(mt), fmtSortable(mt), fmtSortable(now), source, boolInt(stale), fmtSortable(future))
 	if err != nil {
 		return false, err

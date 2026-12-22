@@ -316,6 +316,13 @@ func fmtSortable(t time.Time) string {
 	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
 }
 
+// fmtCutoff writes a whole-second time for "column < ?" on the tables written with
+// fmtTime. Without the zone letter it sorts before every time of its own second;
+// with it, "00:00:00.5Z" would count as before "00:00:00Z".
+func fmtCutoff(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05")
+}
+
 func nullTime(t time.Time) any {
 	if t.IsZero() {
 		return nil

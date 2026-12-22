@@ -223,3 +223,22 @@ func TestUSActionNotAppliedBeforeLocalEffectiveDate(t *testing.T) {
 		}
 	}
 }
+
+// A share bought within the first second of the ex-date has no right to the dividend.
+func TestDividendCutoffCountsFractionsOfASecond(t *testing.T) {
+	for _, tc := range []struct {
+		offset time.Duration
+		paid   bool
+	}{{-500 * time.Millisecond, true}, {0, false}, {500 * time.Millisecond, false}} {
+		e := newEnv(t, rules.Easy, "1000")
+		midnight := time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC) // Dec 1, 00:00 JST
+		e.setNow(midnight.Add(tc.offset))
+		e.easyBuy("100000")
+		e.setNow(midnight.Add(12 * time.Hour))
+		before := totalDividendCash(t, e)
+		ingestCorporateJSON(t, e, "7203.T", dividendItem("", "10", "JPY"))
+		if got := totalDividendCash(t, e).Sub(before); got.IsPositive() != tc.paid {
+			t.Errorf("bought %s from midnight: paid %s", tc.offset, got)
+		}
+	}
+}

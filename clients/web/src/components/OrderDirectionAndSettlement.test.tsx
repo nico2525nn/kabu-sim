@@ -67,7 +67,7 @@ it('must not confirm an edited amount using previous estimate', async () => {
 
 it('indicator paths must begin with moveto after warmup', () => {
   const bars=Array.from({length:20},(_,i)=>({t:new Date(2026,0,i+1).toISOString(),o:String(100+i),h:String(102+i),l:String(99+i),c:String(101+i),v:'1000'}))
-  const html=renderToStaticMarkup(<PriceChart data={{bars,currency:'JPY'} as never} prefs={{ma:[5],rsi:true}} mode="FULL" loading={false} error={null} range="1mo" interval="1d" onQuery={()=>undefined} onPrefs={()=>undefined}/>)
+  const html=renderToStaticMarkup(<PriceChart data={{bars,currency:'JPY'} as never} currency="JPY" prefs={{ma:[5],rsi:true}} mode="FULL" loading={false} error={null} range="1mo" interval="1d" onQuery={()=>undefined} onPrefs={()=>undefined}/>)
   const doc=new DOMParser().parseFromString(html,'text/html')
   expect(doc.querySelector('.ma')?.getAttribute('d')).toMatch(/^M/)
   expect(doc.querySelector('.rsi-line')?.getAttribute('d')).toMatch(/^M/)

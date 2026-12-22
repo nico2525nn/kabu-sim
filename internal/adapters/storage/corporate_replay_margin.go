@@ -31,7 +31,7 @@ func (s *Store) reconcileMarginLineagesTx(ctx context.Context, tx *sql.Tx, a Cor
 		origins = append(origins, id)
 		return err
 	}, `SELECT DISTINCT COALESCE(NULLIF(origin_position_id,''),id) FROM margin_positions
-		WHERE instrument_id=? AND original_opened_at<?`, a.InstrumentID, fmtTime(effective))
+		WHERE instrument_id=? AND original_opened_at<?`, a.InstrumentID, fmtCutoff(effective))
 	if err != nil {
 		return 0, err
 	}

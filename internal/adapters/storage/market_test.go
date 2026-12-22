@@ -143,7 +143,7 @@ func TestDailyFiguresHaveTheirOwnClock(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	expect("110", "0", "0")
-	if poll("109", "100", "7", now) {
+	if poll("109", "100", "7", now.Add(-time.Second)) {
 		t.Fatal("an older price became the latest")
 	}
 	expect("110", "100", "7")
@@ -154,6 +154,16 @@ func TestDailyFiguresHaveTheirOwnClock(t *testing.T) {
 	expect("111", "100", "7")
 	poll("90", "95", "3", now.Add(-24*time.Hour))
 	expect("111", "100", "7")
+
+	// Polling cuts the fraction off: within the same second the later arrival wins.
+	stream.Price, stream.MarketTime = decimal.NewFromInt(112), now.Add(2345*time.Millisecond)
+	if ok, err := st.UpsertPriceOrdered(ctx, stream, "{}"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if !poll("112.5", "100", "8", now.Add(2*time.Second)) || poll("1", "100", "8", now.Add(time.Second)) {
+		t.Fatal("a polled second does not compare with a streamed fraction")
+	}
+	expect("112.5", "100", "8")
 }
 
 // Text order must equal time order whatever the fraction, also for quotes that an

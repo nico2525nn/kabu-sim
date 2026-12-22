@@ -276,7 +276,7 @@ func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, c
 		if err := s.Store.InsertOrderTx(ctx, tx, &order); err != nil {
 			return err
 		}
-		f, err := s.executeFillTx(ctx, tx, &order, quote, "EASY_DISPLAYED_PRICE", quote.Price)
+		f, err := s.executeFillTx(ctx, tx, &order, quote, "EASY_LATEST_PRICE", quote.Price)
 		if err != nil {
 			return err
 		}

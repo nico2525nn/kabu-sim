@@ -6,6 +6,8 @@ package rules
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -20,6 +22,17 @@ const (
 )
 
 func (m Market) Valid() bool { return m == JP || m == US }
+
+// Exchanges are the provider's codes of the venues this app supports.
+var Exchanges = map[Market][]string{
+	JP: {"JPX", "TYO", "OSA"},
+	US: {"NYQ", "NMS", "NGM", "NCM", "ASE", "AMEX", "PCX", "BTS", "NYSE", "NASDAQ", "NYSEAMERICAN"},
+}
+
+// SupportsExchange reports whether the venue belongs to the market.
+func (m Market) SupportsExchange(exchange string) bool {
+	return slices.Contains(Exchanges[m], strings.ToUpper(strings.TrimSpace(exchange)))
+}
 
 type Mode string
 

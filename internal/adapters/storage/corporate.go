@@ -381,7 +381,7 @@ func (s *Store) dividendEntitlementsTx(ctx context.Context, tx *sql.Tx, a Corpor
 	}
 
 	rows, err := tx.QueryContext(ctx, `SELECT account_id,kind,quantity,created_at FROM holding_movements
-		WHERE instrument_id=? AND kind IN ('BUY','SELL','TRANSFER_IN','TRANSFER_OUT') AND created_at<?`, a.InstrumentID, fmtTime(cutoff))
+		WHERE instrument_id=? AND kind IN ('BUY','SELL','TRANSFER_IN','TRANSFER_OUT') AND created_at<?`, a.InstrumentID, fmtCutoff(cutoff))
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +406,7 @@ func (s *Store) dividendEntitlementsTx(ctx context.Context, tx *sql.Tx, a Corpor
 	}
 
 	rows, err = tx.QueryContext(ctx, `SELECT account_id,side,quantity,filled_at FROM fills
-		WHERE instrument_id=? AND product='MARGIN' AND filled_at<?`, a.InstrumentID, fmtTime(cutoff))
+		WHERE instrument_id=? AND product='MARGIN' AND filled_at<?`, a.InstrumentID, fmtCutoff(cutoff))
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +431,7 @@ func (s *Store) dividendEntitlementsTx(ctx context.Context, tx *sql.Tx, a Corpor
 	rows, err = tx.QueryContext(ctx, `SELECT t.from_account_id,t.to_account_id,ti.quantity,t.created_at,mp.side
 		FROM transfer_items ti JOIN transfers t ON t.id=ti.transfer_id
 		JOIN margin_positions mp ON mp.id=ti.margin_position_id
-		WHERE ti.kind='MARGIN' AND ti.instrument_id=? AND t.status='COMPLETED' AND t.created_at<?`, a.InstrumentID, fmtTime(cutoff))
+		WHERE ti.kind='MARGIN' AND ti.instrument_id=? AND t.status='COMPLETED' AND t.created_at<?`, a.InstrumentID, fmtCutoff(cutoff))
 	if err != nil {
 		return nil, err
 	}

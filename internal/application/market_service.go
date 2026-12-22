@@ -47,12 +47,6 @@ func (s *Service) Capabilities(ctx context.Context) Capabilities {
 		ChartRanges: []string{"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "max"}, Provider: cap}
 }
 
-var supportedExchanges = map[rules.Market]map[string]bool{
-	rules.JP: map[string]bool{"JPX": true, "TYO": true, "OSA": true},
-	rules.US: map[string]bool{"NYQ": true, "NMS": true, "NGM": true, "NCM": true, "ASE": true, "AMEX": true,
-		"PCX": true, "BTS": true, "NYSE": true, "NASDAQ": true, "NYSEAMERICAN": true},
-}
-
 // supportedListing is the product boundary: JP/US common stock only. Foreign
 // listings and ETFs are excluded from new search/ranking instruments, while
 // existing instruments and their history remain untouched.
@@ -60,11 +54,7 @@ func supportedListing(market rules.Market, exchange, quoteType string) bool {
 	if !market.Valid() || !strings.EqualFold(quoteType, "EQUITY") {
 		return false
 	}
-	return supportedExchange(market, exchange)
-}
-
-func supportedExchange(market rules.Market, exchange string) bool {
-	return supportedExchanges[market][strings.ToUpper(strings.TrimSpace(exchange))]
+	return market.SupportsExchange(exchange)
 }
 
 func listingCurrency(market rules.Market, currency string) bool {
@@ -256,12 +246,24 @@ func (s *Service) ingestQuoteResponse(ctx context.Context, resp marketprovider.Q
 	return errors.Join(errs...)
 }
 
-// ignoreQuote logs why a provider quote is refused. A refusal repeats on every
-// poll, so it is logged again only when the reason changes or after a good quote.
-func (s *Service) ignoreQuote(symbol string, reason error) {
-	if previous, _ := s.ignoredQuotes.Swap(symbol, reason.Error()); previous != reason.Error() {
-		slog.Warn("provider quote ignored", "symbol", symbol, "error", reason)
+// warnOnce logs a failure that would repeat with every quote only when it appears
+// or changes. A nil error clears it.
+func (s *Service) warnOnce(msg, subject string, err error) {
+	key := msg + "\n" + subject
+	if err == nil {
+		s.warned.Delete(key)
+		return
 	}
+	if previous, _ := s.warned.Swap(key, err.Error()); previous != err.Error() {
+		slog.Warn(msg, "subject", subject, "error", err)
+	}
+}
+
+// evaluateLatest lets a new latest price fill orders and fire alerts. A failure is
+// logged and not returned: the price is stored, and whoever refreshed it is not
+// responsible for somebody's order.
+func (s *Service) evaluateLatest(ctx context.Context, instrumentID string, q storage.Quote) {
+	s.warnOnce("quote evaluation failed", instrumentID, s.EvaluateQuote(ctx, instrumentID, q))
 }
 
 // quoteMatchesListing checks that a quote is certain to be for this listing: a
@@ -273,10 +275,12 @@ func quoteMatchesListing(pq marketprovider.ProviderQuote, in storage.Instrument)
 	return nil
 }
 
+const quoteIgnored = "provider quote ignored"
+
 func (s *Service) ingestQuote(ctx context.Context, pq marketprovider.ProviderQuote, evaluate bool) error {
 	numbers, err := marketprovider.ValidateQuote(pq)
 	if err != nil {
-		s.ignoreQuote(pq.Symbol, err)
+		s.warnOnce(quoteIgnored, pq.Symbol, err)
 		return nil
 	}
 	marketTime, err := time.Parse(time.RFC3339, pq.MarketTime)
@@ -289,7 +293,7 @@ func (s *Service) ingestQuote(ctx context.Context, pq marketprovider.ProviderQuo
 		if err != nil || !accepted {
 			return err
 		}
-		s.ignoredQuotes.Delete(pq.Symbol)
+		s.warnOnce(quoteIgnored, pq.Symbol, nil)
 		_ = s.Store.RecordLatency(ctx, id, pq.Source, "poll", marketTime, s.now(), s.now())
 		s.PublishPublic("quote", map[string]any{"instrumentId": id, "price": pq.Price, "currency": "JPY",
 			"marketTime": pq.MarketTime, "source": pq.Source, "priceBasis": "TRADED", "marketState": "OPEN", "stale": storage.FXQuoteStale(s.now(), marketTime)})
@@ -305,10 +309,10 @@ func (s *Service) ingestQuote(ctx context.Context, pq marketprovider.ProviderQuo
 		return err
 	}
 	if err := quoteMatchesListing(pq, in); err != nil {
-		s.ignoreQuote(pq.Symbol, err)
+		s.warnOnce(quoteIgnored, pq.Symbol, err)
 		return nil
 	}
-	s.ignoredQuotes.Delete(pq.Symbol)
+	s.warnOnce(quoteIgnored, pq.Symbol, nil)
 	q := storage.Quote{InstrumentID: in.ID, Price: numbers.Price, PreviousClose: numbers.PreviousClose, DayHigh: numbers.DayHigh, DayLow: numbers.DayLow, Volume: numbers.Volume,
 		Currency: in.Currency, MarketTime: marketTime, ProviderTime: marketTime, ReceivedAt: s.now(), Source: pq.Source,
 		PriceBasis: pq.PriceBasis, MarketState: pq.MarketState, Stale: pq.Stale}
@@ -324,10 +328,10 @@ func (s *Service) ingestQuote(ctx context.Context, pq marketprovider.ProviderQuo
 	s.PublishPublic("quote", map[string]any{"instrumentId": in.ID, "symbol": in.LocalSymbol, "price": pq.Price,
 		"previousClose": pq.PreviousClose, "currency": in.Currency, "marketTime": pq.MarketTime, "receivedAt": q.ReceivedAt.Format(time.RFC3339Nano),
 		"source": pq.Source, "priceBasis": q.PriceBasis, "marketState": pq.MarketState, "stale": pq.Stale})
-	if !evaluate {
-		return nil
+	if evaluate {
+		s.evaluateLatest(ctx, in.ID, q)
 	}
-	return s.EvaluateQuote(ctx, in.ID, q)
+	return nil
 }
 
 // RefreshSubscriptions is the adaptive bounded fallback when the provider

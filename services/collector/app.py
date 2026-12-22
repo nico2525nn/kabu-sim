@@ -192,7 +192,8 @@ def _auth(token: str | None) -> None:
 
 
 JP_EXCHANGES = {"JPX", "TYO", "OSA"}
-# Yahoo exchange codes for the supported US primary/common-stock venues.
+# Yahoo exchange codes for the supported US primary/common-stock venues. They must
+# equal rules.Exchanges in the server, which refuses other venues (a test compares).
 # OTC/PNK and non-US venues are intentionally absent.
 US_EXCHANGES = {"NYQ", "NMS", "NGM", "NCM", "ASE", "AMEX", "PCX", "BTS", "NYSE", "NASDAQ", "NYSEAMERICAN"}
 
@@ -286,10 +287,15 @@ def _fetch_quote(symbol: str) -> tuple[dict[str, Any] | None, dict[str, Any] | N
         if not info or not isinstance(info, dict):
             raise RuntimeError("empty info")
         quote = _quote_from_info(symbol, info, fetched_at)
-        if quote["price"] == "0" or not quote["marketTime"]:
+        # The server refuses a quote whose market is not certain, so an incomplete
+        # answer without an exchange needs the fallback too.
+        if quote["price"] == "0" or not quote["marketTime"] or not (quote["exchange"] or quote["market"]):
             # Fall back to fast_info plus the last intraday bar's timestamp.
             try:
                 fi = _call(lambda: t.fast_info)
+                if not quote["exchange"]:
+                    quote["exchange"] = str(getattr(fi, "exchange", "") or "")
+                    quote["market"] = _market(symbol, quote["exchange"])
                 price = _num(getattr(fi, "last_price", None))
                 prev = _num(getattr(fi, "previous_close", None))
                 if price and price != "0":

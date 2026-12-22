@@ -12,6 +12,65 @@ import (
 	"kabu-sim/internal/domain/trading"
 )
 
+// fractionHeld is the part of the holding below one share, which may be zero.
+func fractionHeld(holdings []storage.Holding, instrumentID string) (decimal.Decimal, error) {
+	for _, h := range holdings {
+		if h.InstrumentID == instrumentID {
+			return h.Quantity.Sub(h.Quantity.Truncate(0)), nil
+		}
+	}
+	return decimal.Zero, storage.Err("NO_POSITION", "保有がありません", 404)
+}
+
+// remainderSale is the sale of a holding's fraction at the latest quote.
+type remainderSale struct {
+	account    storage.Account
+	instrument storage.Instrument
+	quantity   decimal.Decimal
+	quote      storage.Quote
+	estimate   trading.Estimate
+}
+
+func (s *Service) remainderSale(ctx context.Context, userID, accountID, instrumentID string) (remainderSale, error) {
+	var r remainderSale
+	var err error
+	if r.account, err = s.Store.AccountOwned(ctx, userID, accountID); err != nil {
+		return r, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
+	}
+	holdings, err := s.Store.Holdings(ctx, accountID)
+	if err != nil {
+		return r, err
+	}
+	if r.quantity, err = fractionHeld(holdings, instrumentID); err != nil {
+		return r, err
+	}
+	if !r.quantity.IsPositive() {
+		return r, storage.Err("NO_REMAINDER", "端株はありません", 409)
+	}
+	if r.quote, err = s.latestQuote(ctx, instrumentID); err != nil {
+		return r, err
+	}
+	if r.instrument, err = s.Store.Instrument(ctx, instrumentID); err != nil {
+		return r, err
+	}
+	in := r.instrument
+	fx := decimal.NewFromInt(1)
+	if in.Currency == money.USD {
+		if fx, err = s.fxRate(ctx); err != nil {
+			return r, err
+		}
+	}
+	req := trading.Request{AccountID: accountID, InstrumentID: instrumentID, Symbol: in.LocalSymbol, Market: in.Market,
+		Currency: in.Currency, Side: trading.Sell, Product: rules.Cash, Effect: rules.Close, Type: trading.Market,
+		Quantity: r.quantity, AmountJPY: r.quantity.Mul(r.quote.Price).Mul(fx).Round(0), Mode: rules.Easy, SettlementCurrency: money.JPY}
+	r.estimate, err = trading.EstimateOrder(trading.EstimateInput{Request: req, Price: r.quote.Price, FX: fx, FeePolicy: s.Rules.Fees,
+		MarginTerms: s.Rules.ByMarket(in.Market).Margin, AvailableCash: money.Zero(money.JPY), AvailableQuantity: r.quantity, IsEasy: true, MarketOpen: true})
+	if err != nil {
+		return r, storage.Err("ORDER_NOT_SUBMITTABLE", "端株を売却できませんでした", 409)
+	}
+	return r, nil
+}
+
 // SellRemainder sells only the fractional part of a spot holding. It is
 // available after any mode change and does not require easy mode.
 //
@@ -28,76 +87,33 @@ func (s *Service) SellRemainder(ctx context.Context, userID, accountID, instrume
 	if done, err := s.Store.Replay(ctx, userID, cmd, &saved); err != nil || done {
 		return saved.Order, saved.Fill, err
 	}
-	acc, err := s.Store.AccountOwned(ctx, userID, accountID)
+	sale, err := s.remainderSale(ctx, userID, accountID, instrumentID)
 	if err != nil {
-		return storage.Order{}, storage.Fill{}, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
+		return storage.Order{}, storage.Fill{}, err
 	}
-	if expectedVersion > 0 && acc.Version != expectedVersion {
+	if expectedVersion > 0 && sale.account.Version != expectedVersion {
 		return storage.Order{}, storage.Fill{}, storage.Err("VERSION_CONFLICT", "口座が更新されています。再確認してください", 409)
 	}
-	hs, err := s.Store.Holdings(ctx, accountID)
-	if err != nil {
-		return storage.Order{}, storage.Fill{}, err
-	}
-	var h *storage.Holding
-	for i := range hs {
-		if hs[i].InstrumentID == instrumentID {
-			h = &hs[i]
-		}
-	}
-	if h == nil {
-		return storage.Order{}, storage.Fill{}, storage.Err("NO_POSITION", "保有がありません", 404)
-	}
-	frac := h.Quantity.Sub(h.Quantity.Truncate(0))
-	if !frac.IsPositive() {
-		return storage.Order{}, storage.Fill{}, storage.Err("NO_REMAINDER", "端株はありません", 409)
-	}
 	if quantity != "" {
-		q, err := money.ParseNumber(quantity)
-		if err != nil || !q.IsPositive() || !q.Equal(frac) {
+		if q, err := money.ParseNumber(quantity); err != nil || !q.Equal(sale.quantity) {
 			return storage.Order{}, storage.Fill{}, storage.Err("QUANTITY_CHANGED", "端株数量が変わりました。再確認してください", 409)
 		}
-		frac = q
-	}
-	quote, err := s.latestQuote(ctx, instrumentID)
-	if err != nil {
-		return storage.Order{}, storage.Fill{}, err
 	}
 	// Without a confirmed price the one read here must hold.
-	confirmed := quote.Price
+	confirmed := sale.quote.Price
 	if price != "" {
-		if confirmed, err = money.ParseNumber(price); err != nil || !nearConfirmed(confirmed, quote.Price) {
+		if confirmed, err = money.ParseNumber(price); err != nil || !nearConfirmed(confirmed, sale.quote.Price) {
 			return storage.Order{}, storage.Fill{}, priceChangedErr()
 		}
 	}
-	fx, ferr := s.fxRate(ctx)
-	if ferr != nil {
-		if h.Currency == money.USD {
-			return storage.Order{}, storage.Fill{}, ferr
-		}
-		fx = decimal.NewFromInt(1)
-	}
-	instr, err := s.Store.Instrument(ctx, instrumentID)
-	if err != nil {
-		return storage.Order{}, storage.Fill{}, err
-	}
-	amountJPY := frac.Mul(quote.Price)
-	if h.Currency == money.USD {
-		amountJPY = amountJPY.Mul(fx)
-	}
-	mr := s.Rules.ByMarket(instr.Market)
-	req := trading.Request{AccountID: accountID, InstrumentID: instrumentID, Symbol: instr.LocalSymbol, Market: instr.Market,
-		Currency: instr.Currency, Side: trading.Sell, Product: rules.Cash, Effect: rules.Close, Type: trading.Market,
-		Quantity: frac, AmountJPY: amountJPY.Round(0), Mode: rules.Easy, SettlementCurrency: money.JPY}
-	est, err := trading.EstimateOrder(trading.EstimateInput{Request: req, Price: quote.Price, FX: fx, FeePolicy: s.Rules.Fees,
-		MarginTerms: mr.Margin, AvailableCash: money.Zero(money.JPY), AvailableQuantity: frac, IsEasy: true, MarketOpen: true})
-	if err != nil || !est.CanSubmit {
+	if !sale.estimate.CanSubmit {
 		return storage.Order{}, storage.Fill{}, storage.Err("ORDER_NOT_SUBMITTABLE", "端株を売却できませんでした", 409)
 	}
+	instr := sale.instrument
 	now := s.now()
 	o := storage.Order{AccountID: accountID, InstrumentID: instrumentID, Symbol: instr.LocalSymbol, Name: instr.Name, Market: instr.Market,
-		Currency: instr.Currency, Side: trading.Sell, Product: rules.Cash, Effect: rules.Close, Type: trading.Market, Quantity: est.Quantity,
-		Status: trading.Active, TIF: trading.Day, Mode: acc.Mode, SettlementCurrency: money.JPY, Memo: trading.TrimMemo(memo),
+		Currency: instr.Currency, Side: trading.Sell, Product: rules.Cash, Effect: rules.Close, Type: trading.Market, Quantity: sale.estimate.Quantity,
+		Status: trading.Active, TIF: trading.Day, Mode: sale.account.Mode, SettlementCurrency: money.JPY, Memo: trading.TrimMemo(memo),
 		RuleProfile: s.Rules.ID, RuleVersion: s.Rules.Version, CreatedAt: now, AcceptedAt: now}
 	var f storage.Fill
 	replayed := false
@@ -119,17 +135,11 @@ func (s *Service) SellRemainder(ctx context.Context, userID, accountID, instrume
 		if err != nil {
 			return err
 		}
-		var txHolding *storage.Holding
-		for i := range txHoldings {
-			if txHoldings[i].InstrumentID == instrumentID {
-				txHolding = &txHoldings[i]
-			}
+		txRemainder, err := fractionHeld(txHoldings, instrumentID)
+		if err != nil {
+			return err
 		}
-		if txHolding == nil {
-			return storage.Err("NO_POSITION", "保有がありません", 404)
-		}
-		txRemainder := txHolding.Quantity.Sub(txHolding.Quantity.Truncate(0))
-		if !txRemainder.Equal(frac) || !txRemainder.IsPositive() {
+		if !txRemainder.Equal(sale.quantity) {
 			return storage.Err("QUANTITY_CHANGED", "端株数量が変わりました。再確認してください", 409)
 		}
 		txQuote, err := s.Store.QuoteTx(ctx, tx, instrumentID)
@@ -183,62 +193,18 @@ type SellRemainderEstimateView struct {
 }
 
 func (s *Service) EstimateSellRemainder(ctx context.Context, userID, accountID, instrumentID string) (SellRemainderEstimateView, error) {
-	acc, err := s.Store.AccountOwned(ctx, userID, accountID)
-	if err != nil {
-		return SellRemainderEstimateView{}, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
-	}
-	hs, err := s.Store.Holdings(ctx, accountID)
+	sale, err := s.remainderSale(ctx, userID, accountID, instrumentID)
 	if err != nil {
 		return SellRemainderEstimateView{}, err
 	}
-	var h *storage.Holding
-	for i := range hs {
-		if hs[i].InstrumentID == instrumentID {
-			h = &hs[i]
-		}
-	}
-	if h == nil {
-		return SellRemainderEstimateView{}, storage.Err("NO_POSITION", "保有がありません", 404)
-	}
-	frac := h.Quantity.Sub(h.Quantity.Truncate(0))
-	if !frac.IsPositive() {
-		return SellRemainderEstimateView{}, storage.Err("NO_REMAINDER", "端株はありません", 409)
-	}
-	quote, err := s.latestQuote(ctx, instrumentID)
-	if err != nil {
-		return SellRemainderEstimateView{}, err
-	}
-	fx, ferr := s.fxRate(ctx)
-	if ferr != nil {
-		if h.Currency == money.USD {
-			return SellRemainderEstimateView{}, ferr
-		}
-		fx = decimal.NewFromInt(1)
-	}
-	instr, err := s.Store.Instrument(ctx, instrumentID)
-	if err != nil {
-		return SellRemainderEstimateView{}, err
-	}
-	amountJPY := frac.Mul(quote.Price)
-	if h.Currency == money.USD {
-		amountJPY = amountJPY.Mul(fx)
-	}
-	mr := s.Rules.ByMarket(instr.Market)
-	req := trading.Request{AccountID: accountID, InstrumentID: instrumentID, Symbol: instr.LocalSymbol, Market: instr.Market,
-		Currency: instr.Currency, Side: trading.Sell, Product: rules.Cash, Effect: rules.Close, Type: trading.Market,
-		Quantity: frac, AmountJPY: amountJPY.Round(0), Mode: rules.Easy, SettlementCurrency: money.JPY}
-	est, err := trading.EstimateOrder(trading.EstimateInput{Request: req, Price: quote.Price, FX: fx, FeePolicy: s.Rules.Fees,
-		MarginTerms: mr.Margin, AvailableCash: money.Zero(money.JPY), AvailableQuantity: frac, IsEasy: true, MarketOpen: true})
-	if err != nil {
-		return SellRemainderEstimateView{}, storage.Err("ORDER_NOT_SUBMITTABLE", "端株を売却できませんでした", 409)
-	}
+	est, instr := sale.estimate, sale.instrument
 	nativeToJPY := decimal.NewFromInt(1)
 	if instr.Currency == money.USD {
 		nativeToJPY = est.FXRate
 	}
 	return SellRemainderEstimateView{AccountID: accountID, InstrumentID: instrumentID, Symbol: instr.LocalSymbol,
 		Currency: string(instr.Currency), Quantity: est.Quantity.String(), Price: est.Price.String(),
-		PriceTime: quote.MarketTime.UTC().Format(time.RFC3339Nano), PriceSource: quote.Source, AmountJPY: est.GrossNative.Amount.Mul(nativeToJPY).Round(0).String(),
+		PriceTime: sale.quote.MarketTime.UTC().Format(time.RFC3339Nano), PriceSource: sale.quote.Source, AmountJPY: est.GrossNative.Amount.Mul(nativeToJPY).Round(0).String(),
 		FeesNative: est.FeesNative.Amount.String(), FeesJPY: est.FeesNative.Amount.Mul(nativeToJPY).Round(0).String(), ProceedsJPY: est.TotalJPY.Amount.Round(0).String(),
-		ExpectedVersion: acc.Version, CanSubmit: est.CanSubmit, Reasons: est.Reasons}, nil
+		ExpectedVersion: sale.account.Version, CanSubmit: est.CanSubmit, Reasons: est.Reasons}, nil
 }

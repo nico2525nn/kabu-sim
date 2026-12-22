@@ -84,9 +84,7 @@ func (s *Service) RunQuoteStream(ctx context.Context) {
 		}(nextSig)
 		started := time.Now()
 		err = s.Collector.Stream(streamCtx, symbols, func(frame marketprovider.StreamFrame) {
-			if e := s.applyStreamFrame(ctx, frame); e != nil {
-				slog.Warn("stream frame", "error", e)
-			}
+			s.warnOnce("stream frame ignored", frame.Symbol, s.applyStreamFrame(ctx, frame))
 		})
 		cancel()
 		<-watchDone
@@ -163,7 +161,7 @@ func (s *Service) applyStreamFrame(ctx context.Context, f marketprovider.StreamF
 	// left to polling, which reports the currency.
 	if feedCurrency == "" {
 		venue, _ := f.Data["exchange"].(string)
-		if !supportedExchange(in.Market, venue) || !listingCurrency(in.Market, string(in.Currency)) {
+		if !in.Market.SupportsExchange(venue) || !listingCurrency(in.Market, string(in.Currency)) {
 			return nil
 		}
 	} else if feedCurrency != strings.ToUpper(string(in.Currency)) {
@@ -188,7 +186,8 @@ func (s *Service) applyStreamFrame(ctx context.Context, f marketprovider.StreamF
 	s.PublishPublic("quote", map[string]any{"instrumentId": in.ID, "symbol": in.LocalSymbol, "price": price.String(),
 		"previousClose": q.PreviousClose.String(), "currency": in.Currency, "marketTime": mt.Format(time.RFC3339Nano),
 		"receivedAt": received.Format(time.RFC3339Nano), "source": "collector-stream", "priceBasis": "TRADED", "marketState": q.MarketState, "stale": false})
-	return s.EvaluateQuote(ctx, in.ID, q)
+	s.evaluateLatest(ctx, in.ID, q)
+	return nil
 }
 
 func streamRaw(f marketprovider.StreamFrame) string {

@@ -110,8 +110,15 @@ func TestAFailingOrderDoesNotStopTheRest(t *testing.T) {
 	if _, err := e.store.DB.Exec(`UPDATE orders SET rule_version='lost' WHERE id=?`, ids[1]); err != nil {
 		t.Fatal(err)
 	}
-	err := e.svc.applyStreamFrame(ctx, stockStreamFrame("7203.T", "JPY", 850, e.now.Add(time.Second)))
-	if err == nil || !strings.Contains(err.Error(), ids[1]) {
+	// The price itself is fine, so its sender gets no error.
+	if err := e.svc.applyStreamFrame(ctx, stockStreamFrame("7203.T", "JPY", 850, e.now.Add(time.Second))); err != nil {
+		t.Errorf("the price was refused for somebody's order: %v", err)
+	}
+	q, err := e.store.Quote(ctx, e.inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.EvaluateQuote(ctx, e.inst.ID, q); err == nil || !strings.Contains(err.Error(), ids[1]) {
 		t.Errorf("the failing order was not reported: %v", err)
 	}
 	for i, want := range []string{"FILLED", "ACTIVE", "FILLED"} {

@@ -142,8 +142,10 @@ func (s *Store) SearchInstruments(ctx context.Context, query string, market rule
 	q := strings.ToLower(NormalizeWidth(strings.TrimSpace(query)))
 	args := []any{q}
 	where := `(instr(LOWER(name), ?1)>0 OR instr(LOWER(name_en), ?1)>0 OR instr(LOWER(local_symbol), ?1)>0) AND quote_type='EQUITY'`
-	jpExchanges := `(exchange IN ('JPX','TYO','OSA') OR exchange='')`
-	usExchanges := `(exchange IN ('NYQ','NMS','NGM','NCM','ASE','AMEX','PCX','BTS','NYSE','NASDAQ','NYSEAMERICAN') OR exchange='')`
+	onExchange := func(m rules.Market) string {
+		return `exchange IN ('','` + strings.Join(rules.Exchanges[m], `','`) + `')`
+	}
+	jpExchanges, usExchanges := onExchange(rules.JP), onExchange(rules.US)
 	switch market {
 	case rules.JP:
 		where += ` AND market=? AND ` + jpExchanges
@@ -204,6 +206,12 @@ func (s *Store) UpsertPriceOrdered(ctx context.Context, q Quote, rawJSON string)
 	return s.upsertQuote(ctx, q, rawJSON, false)
 }
 
+// quoteNotOlder accepts an incoming quote (excluded) as the latest. Polling reports
+// whole seconds, so such a time counts as the end of its second: the later arrival
+// is the better guess, and a trade after a streamed one is not taken for older.
+const quoteNotOlder = `(excluded.market_time>=quotes.market_time OR (substr(excluded.market_time,20)='.000000000Z'
+	AND substr(excluded.market_time,1,19)=substr(quotes.market_time,1,19)))`
+
 func (s *Store) upsertQuote(ctx context.Context, q Quote, rawJSON string, daily bool) (accepted bool, err error) {
 	now := s.now()
 	future := now.Add(MaxQuoteClockSkew)
@@ -226,7 +234,7 @@ func (s *Store) upsertQuote(ctx context.Context, q Quote, rawJSON string, daily 
 			ON CONFLICT(instrument_id) DO UPDATE SET price=excluded.price,currency=excluded.currency,market_time=excluded.market_time,
 			provider_time=excluded.provider_time,received_at=excluded.received_at,source=excluded.source,price_basis=excluded.price_basis,
 			stale=excluded.stale,raw_json=excluded.raw_json
-			WHERE excluded.market_time>=quotes.market_time OR quotes.market_time>?`,
+			WHERE `+quoteNotOlder+` OR quotes.market_time>?`,
 			q.InstrumentID, decs(q.Price), q.Currency, marketTime, providerTime, receivedAt, q.Source, q.PriceBasis, boolInt(q.Stale), rawJSON, fmtSortable(future))
 		if err != nil {
 			return err

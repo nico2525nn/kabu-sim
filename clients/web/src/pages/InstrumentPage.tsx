@@ -209,7 +209,7 @@ function InstrumentDetails({ instrumentId }: { instrumentId: string }) {
       <div className="grid grid-main-side">
         <div className="stack">
           <section className="card chart-card" aria-label="チャート">
-            <PriceChart data={chart.bars} prefs={chart.prefs} mode={selectedAccount?.mode ?? 'EASY'} loading={chart.loading} error={chart.error}
+            <PriceChart data={chart.bars} currency={ccy} prefs={chart.prefs} mode={selectedAccount?.mode ?? 'EASY'} loading={chart.loading} error={chart.error}
               range={chart.range} interval={chart.interval} onQuery={(range, interval) => chart.save({ range, interval })}
               onPrefs={chart.save} onRetry={chart.retryBars} settingsBusy={chart.prefsPending} scope={accountId} />
             {chart.status ? <div className="chart-status" role="status">

@@ -72,12 +72,11 @@ func (s *Store) PortfolioSnapshotsTx(ctx context.Context, tx *sql.Tx, userID, fr
 // valuation records. Comparing UTC second prefixes includes the entire first
 // day even when recorded timestamps have optional fractional seconds.
 func (s *Store) PortfolioActivityTx(ctx context.Context, tx *sql.Tx, userID string, from, before time.Time) ([]PortfolioActivity, error) {
-	const timestamp = "2006-01-02T15:04:05"
 	rows, err := tx.QueryContext(ctx, `SELECT date(substr(f.filled_at,1,19), '+9 hours'),
 			count(CASE WHEN f.side='BUY' THEN 1 END), count(CASE WHEN f.side='SELL' THEN 1 END)
 		FROM accounts a JOIN fills f ON f.account_id=a.id
 		WHERE a.user_id=? AND f.filled_at>=? AND f.filled_at<? GROUP BY 1 ORDER BY 1`,
-		userID, from.UTC().Format(timestamp), before.UTC().Format(timestamp))
+		userID, fmtCutoff(from), fmtCutoff(before))
 	if err != nil {
 		return nil, err
 	}
