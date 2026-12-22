@@ -60,6 +60,10 @@ func supportedListing(market rules.Market, exchange, quoteType string) bool {
 	if !market.Valid() || !strings.EqualFold(quoteType, "EQUITY") {
 		return false
 	}
+	return supportedExchange(market, exchange)
+}
+
+func supportedExchange(market rules.Market, exchange string) bool {
 	return supportedExchanges[market][strings.ToUpper(strings.TrimSpace(exchange))]
 }
 
@@ -245,7 +249,10 @@ func (s *Service) ingestQuoteResponse(ctx context.Context, resp marketprovider.Q
 	for _, pq := range resp.Quotes {
 		numbers, err := marketprovider.ValidateQuote(pq)
 		if err != nil {
-			slog.Warn("provider quote ignored", "symbol", pq.Symbol, "error", err)
+			// A listing priced in another currency fails on every poll: say it once.
+			if _, known := s.ignoredQuotes.LoadOrStore(pq.Symbol+"\n"+err.Error(), true); !known {
+				slog.Warn("provider quote ignored", "symbol", pq.Symbol, "error", err)
+			}
 			continue
 		}
 		var id string

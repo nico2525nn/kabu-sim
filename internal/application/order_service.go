@@ -290,7 +290,7 @@ func (s *Service) easyQuoteEligible(quote storage.Quote, market rules.Market, no
 func (s *Service) staleEasyQuoteErr(status int, market rules.Market) error {
 	if open, _, _, _ := s.Rules.SessionAt(market, s.now()); open {
 		// In session only a trade from this session counts; refreshing cannot help until one prints.
-		return storage.Err("QUOTE_STALE", "直近の取引がないため、今は金額指定で注文できません。取引時間外は終値で注文できます。", status)
+		return storage.Err("QUOTE_STALE", "直近の取引がないため、今は金額指定で注文できません。取引時間外は最後に取得した価格で注文できます。", status)
 	}
 	return storage.Err("QUOTE_STALE", "表示価格が古すぎます。価格を更新してください。", status)
 }

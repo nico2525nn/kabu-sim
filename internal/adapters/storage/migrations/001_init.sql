@@ -193,7 +193,8 @@ CREATE TABLE IF NOT EXISTS observations (
   price_basis TEXT NOT NULL,
   stale INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS idx_observations_instrument ON observations(instrument_id, id);
+DROP INDEX IF EXISTS idx_observations_instrument;
+CREATE INDEX IF NOT EXISTS idx_observations_market ON observations(instrument_id, market_time);
 CREATE INDEX IF NOT EXISTS idx_observations_time ON observations(received_at);
 
 CREATE TABLE IF NOT EXISTS bars_cache (

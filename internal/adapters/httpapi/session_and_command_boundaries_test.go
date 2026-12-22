@@ -133,7 +133,7 @@ func TestSubscriptionStarvation(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for i := 0; i < 3; i++ {
-		ids, e := st.SubscriptionIDs(ctx, 200)
+		ids, _, _, e := st.SubscriptionSelection(ctx, 200)
 		if e != nil {
 			t.Fatal(e)
 		}

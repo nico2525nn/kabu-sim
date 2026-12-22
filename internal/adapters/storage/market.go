@@ -293,27 +293,12 @@ func (s *Store) quotes(ctx context.Context, q querier, ids []string) (map[string
 	return out, rows.Err()
 }
 
-func (s *Store) Observations(ctx context.Context, instrumentID string, afterID int64, limit int) ([]map[string]any, error) {
-	if limit <= 0 || limit > 1000 {
-		limit = 200
-	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,price,currency,market_time,provider_time,received_at,source,price_basis,stale
-		FROM observations WHERE instrument_id=? AND id>? ORDER BY id LIMIT ?`, instrumentID, afterID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []map[string]any{}
-	for rows.Next() {
-		var id int64
-		var price, ccy, mt, pt, rt, src, basis string
-		var stale int
-		if err := rows.Scan(&id, &price, &ccy, &mt, &pt, &rt, &src, &basis, &stale); err != nil {
-			return nil, err
-		}
-		out = append(out, map[string]any{"id": id, "price": price, "currency": ccy, "marketTime": mt, "providerTime": pt, "receivedAt": rt, "source": src, "priceBasis": basis, "stale": stale == 1})
-	}
-	return out, rows.Err()
+// PruneObservations deletes observations received before cutoff, a bounded batch
+// per call so that a large backlog never holds the only connection for long.
+func (s *Store) PruneObservations(ctx context.Context, cutoff time.Time) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM observations WHERE id IN (
+		SELECT id FROM observations WHERE received_at<? ORDER BY received_at LIMIT 5000)`, fmtTime(cutoff))
+	return err
 }
 
 func (s *Store) SaveBars(ctx context.Context, instrumentID, interval, rng string, adjusted bool, basis string, data []byte, provider string, expires time.Time) error {
@@ -416,15 +401,10 @@ func (s *Store) Watchlist(ctx context.Context, userID string) ([]Instrument, err
 	return out, rows.Err()
 }
 
-// SubscriptionIDs returns a bounded page of instruments that need a live
+// SubscriptionSelection returns a bounded page of instruments that need a live
 // quote. Orders, positions and alerts are always prioritized. Watchlists and
 // recent views rotate across calls so a set larger than the page cannot
 // permanently starve later entries.
-func (s *Store) SubscriptionIDs(ctx context.Context, limit int) ([]string, error) {
-	ids, _, _, err := s.SubscriptionSelection(ctx, limit)
-	return ids, err
-}
-
 func (s *Store) SubscriptionSelection(ctx context.Context, limit int) (ids []string, overcapacity bool, total int, err error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200

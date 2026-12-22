@@ -41,11 +41,40 @@ func TestStockStreamCurrencyMismatchIsRejectedBeforeLatestOrFill(t *testing.T) {
 	}
 }
 
-func TestStockStreamMissingCurrencyIsRejected(t *testing.T) {
+// Yahoo's stream has no currency. Only a venue that settles it may move the price.
+func TestStreamWithoutCurrencyNeedsASupportedVenue(t *testing.T) {
+	for venue, want := range map[string]string{"JPX": "850", "KSC": "1000", "NMS": "1000", "": "1000"} {
+		e := newEnv(t, rules.Easy, "1000")
+		ctx := context.Background()
+		frame := stockStreamFrame("7203.T", "", 850, e.now.Add(time.Second))
+		if venue != "" {
+			frame.Data["exchange"] = venue
+		}
+		if err := e.svc.applyStreamFrame(ctx, frame); err != nil {
+			t.Fatalf("venue %q: %v", venue, err)
+		}
+		if latest, err := e.store.Quote(ctx, e.inst.ID); err != nil || latest.Price.String() != want {
+			t.Errorf("venue %q: latest = %s, %v; want %s", venue, latest.Price, err, want)
+		}
+	}
+}
+
+func TestMaintenancePrunesOldObservations(t *testing.T) {
 	e := newEnv(t, rules.Easy, "1000")
-	frame := stockStreamFrame("7203.T", "", 850, e.now.Add(time.Second))
-	if err := e.svc.applyStreamFrame(context.Background(), frame); err == nil {
-		t.Fatal("missing stock stream currency was accepted")
+	ctx := context.Background()
+	for _, age := range []time.Duration{72 * time.Hour, 24 * time.Hour} {
+		at := e.now.Add(-age)
+		if _, err := e.store.DB.Exec(`INSERT INTO observations(instrument_id,price,currency,market_time,provider_time,received_at,source,price_basis)
+			VALUES(?,?,?,?,?,?,?,?)`, e.inst.ID, age.String(), "JPY", at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano), "probe", "TRADED"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rep := e.svc.RunMaintenance(ctx); len(rep.Errors) > 0 {
+		t.Fatal(rep.Errors)
+	}
+	var kept string
+	if err := e.store.DB.QueryRow(`SELECT group_concat(price) FROM observations WHERE source='probe'`).Scan(&kept); err != nil || kept != "24h0m0s" {
+		t.Errorf("kept = %q, %v; want only the recent one", kept, err)
 	}
 }
 

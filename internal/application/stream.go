@@ -157,16 +157,16 @@ func (s *Service) applyStreamFrame(ctx context.Context, f marketprovider.StreamF
 	if raw, ok := f.Data["currency"].(string); ok {
 		feedCurrency = strings.ToUpper(strings.TrimSpace(raw))
 	}
-	// A stock stream is an execution-grade path. Missing or mismatched feed
-	// currency is rejected before latest-quote promotion or order evaluation.
-	if in.QuoteType == "EQUITY" {
-		if feedCurrency == "" {
-			return errors.New("stream quote missing currency")
+	// The price becomes the latest quote and can fill orders, so its currency must
+	// be certain. Yahoo's stream names the venue but not the currency: a supported
+	// venue settles it, and anything else (a Seoul price in won, an OTC stock) is
+	// left to polling, which reports the currency.
+	if feedCurrency == "" {
+		venue, _ := f.Data["exchange"].(string)
+		if !supportedExchange(in.Market, venue) || !listingCurrency(in.Market, string(in.Currency)) {
+			return nil
 		}
-		if feedCurrency != strings.ToUpper(string(in.Currency)) {
-			return fmt.Errorf("stream quote currency %s does not match instrument %s", feedCurrency, in.Currency)
-		}
-	} else if feedCurrency != "" && feedCurrency != strings.ToUpper(string(in.Currency)) {
+	} else if feedCurrency != strings.ToUpper(string(in.Currency)) {
 		return fmt.Errorf("stream quote currency %s does not match instrument %s", feedCurrency, in.Currency)
 	}
 	// The stream carries only the price. Without the stored day range the row
