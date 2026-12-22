@@ -100,9 +100,9 @@ func TestSummaryMixedMarketsAndCache(t *testing.T) {
 				}
 				var sum AccountSummary
 				if keyed {
-					sum, err = e.svc.DepositWithKey(ctx, e.user.ID, e.acc.ID, amount, &IdemMeta{Key: "review19-summary", Hash: "fixedhash", Method: "POST", Path: "/deposit"})
+					sum, err = e.svc.Deposit(ctx, e.user.ID, e.acc.ID, amount, &storage.IdemCommand{Key: "review19-summary", Hash: "fixedhash", Method: "POST", Path: "/deposit"})
 				} else {
-					sum, err = e.svc.Deposit(ctx, e.user.ID, e.acc.ID, amount)
+					sum, err = e.svc.Deposit(ctx, e.user.ID, e.acc.ID, amount, nil)
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -220,7 +220,7 @@ func TestSummaryCollateralTopUp(t *testing.T) {
 			required := terms.MaintenanceRate.Mul(exposure).Sub(p.DepositJPY.Add(pnl))
 			budget := decimal.NewFromInt(500000)
 			want := decimal.Min(required, budget)
-			sum, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("500000", money.JPY))
+			sum, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("500000", money.JPY), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -258,7 +258,7 @@ func TestSummaryNegativeEquityReset(t *testing.T) {
 	if err != nil || !ms.NegativeEquityJPY.IsPositive() {
 		t.Fatalf("expected deficit %+v err%v", ms, err)
 	}
-	first, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("1000", money.JPY))
+	first, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("1000", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestSummaryNegativeEquityReset(t *testing.T) {
 	if first.NegativeEquityJPY == "0" || !decimal.RequireFromString(first.TotalAssetsJPY).IsNegative() {
 		t.Fatalf("small deposit incorrectly cleared deficit: %+v", first)
 	}
-	second, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("5000000", money.JPY))
+	second, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("5000000", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

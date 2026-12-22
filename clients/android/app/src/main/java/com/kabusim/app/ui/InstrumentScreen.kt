@@ -117,7 +117,7 @@ private fun InstrumentContent(vm: AppViewModel, id: String, nav: NavController, 
     var alertError by remember { mutableStateOf<String?>(null) }
     var detailError by remember { mutableStateOf(false) }
     var alertSaveError by remember { mutableStateOf<String?>(null) }
-    var alertAttempt by remember { mutableStateOf<Pair<List<String>, String>?>(null) }
+    val alertSubmission = remember { AlertSubmission(AppGraph.api) }
     var alertsOpen by remember { mutableStateOf(false) }
     var alertPrice by remember { mutableStateOf("") }
     var alertAbove by remember { mutableStateOf(true) }
@@ -284,36 +284,20 @@ private fun InstrumentContent(vm: AppViewModel, id: String, nav: NavController, 
         if (alertBusy || numeric(alertPrice).signum() <= 0) return
         alertBusy = true
         alertSaveError = null
-        // The same input after a lost response is the same request, not a second alert.
-        val input = listOf(id, if (alertAbove) "ABOVE" else "BELOW", alertPrice)
-        val attempt = alertAttempt?.takeIf { it.first == input } ?: (input to ApiClient.idem())
-        alertAttempt = attempt
-        suspend fun reload() = AppGraph.api.alerts().alerts.filter { it.instrumentId == id }.also { alerts = it }
+        val input = AlertInput(id, if (alertAbove) "ABOVE" else "BELOW", alertPrice)
         scope.launch {
             try {
-                val saved = try {
-                    AppGraph.api.createAlert(input[0], input[1], input[2], key = attempt.second)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // The alert may have been saved although the response was lost.
-                    reload().find { it.triggeredAt == null && it.condition == input[1] && numeric(it.price).compareTo(numeric(input[2])) == 0 } ?: throw e
+                val result = alertSubmission.submit(input)
+                result.alerts?.let { alerts = it }
+                when (result) {
+                    is AlertOutcome.Saved -> {
+                        if (result.alerts == null) alerts = alerts.filter { it.id != result.alert.id } + result.alert
+                        alertsOpen = false
+                        alertError = null
+                    }
+                    is AlertOutcome.Gone -> alertSaveError = "このアラートは削除されています。もう一度保存してください"
+                    is AlertOutcome.Failed -> alertSaveError = "価格アラートを保存できません"
                 }
-                alertAttempt = null
-                // The server checks a new alert against the current price at once, and a retry returns
-                // the first alert even if it is gone by now. Show what exists, not what was answered.
-                val rows = try { reload() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                if (rows != null && rows.none { it.id == saved.id }) {
-                    alertSaveError = "このアラートは削除されています。もう一度保存してください"
-                    return@launch
-                }
-                if (rows == null) alerts = alerts.filter { it.id != saved.id } + saved
-                alertsOpen = false
-                alertError = null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                alertSaveError = "価格アラートを保存できません"
             } finally {
                 alertBusy = false
             }
@@ -529,7 +513,6 @@ private fun InstrumentContent(vm: AppViewModel, id: String, nav: NavController, 
                             scope.launch {
                                 try {
                                     AppGraph.api.removeAlert(a.id)
-                                    alertAttempt = null
                                     alerts = alerts.filter { it.id != a.id }; alertError = null
                                 } catch (e: CancellationException) { throw e }
                                 catch (_: Exception) { alertError = "価格アラートを削除できません" }

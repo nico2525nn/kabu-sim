@@ -32,7 +32,7 @@ func TestEasyOrderRejectsPriceThatMovedAfterConfirmation(t *testing.T) {
 	e.quote("1250")
 	confirmed := in
 	confirmed.ExpectedPrice = est.Price
-	_, order, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, confirmed)
+	_, order, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, confirmed, nil)
 	if appErrCode(err) != "PRICE_CHANGED" || order.ID != "" || fill.ID != "" {
 		t.Fatalf("moved price must be rejected: err=%v order=%q fill=%q", err, order.ID, fill.ID)
 	}
@@ -49,7 +49,7 @@ func TestEasyOrderRejectsPriceThatMovedAfterConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	confirmed.ExpectedPrice = again.Price
-	_, _, fill, err = e.svc.PlaceEasy(ctx, e.user.ID, confirmed)
+	_, _, fill, err = e.svc.PlaceEasy(ctx, e.user.ID, confirmed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestEasyUSOrderRejectsFXThatMovedAfterConfirmation(t *testing.T) {
 	_ = e.store.SetFX(ctx, decimal.NewFromInt(155), e.now.Format(time.RFC3339), "test")
 	confirmed := in
 	confirmed.ExpectedPrice, confirmed.ExpectedFXRate = est.Price, est.FXRate
-	if _, _, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, confirmed); appErrCode(err) != "PRICE_CHANGED" || fill.ID != "" {
+	if _, _, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, confirmed, nil); appErrCode(err) != "PRICE_CHANGED" || fill.ID != "" {
 		t.Fatalf("moved FX must be rejected: err=%v fill=%q", err, fill.ID)
 	}
 
@@ -91,7 +91,7 @@ func TestEasyUSOrderRejectsFXThatMovedAfterConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	confirmed.ExpectedPrice, confirmed.ExpectedFXRate = again.Price, again.FXRate
-	_, _, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, confirmed)
+	_, _, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, confirmed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestEasyOrderUsesSourceAgeAndCanUseClosingQuoteAfterHours(t *testing.T) {
 	if err := e.store.UpsertQuote(ctx, quote, "{}"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := e.svc.PlaceEasy(ctx, e.user.ID, in); appErrCode(err) != "QUOTE_STALE" {
+	if _, _, _, err := e.svc.PlaceEasy(ctx, e.user.ID, in, nil); appErrCode(err) != "QUOTE_STALE" {
 		t.Fatalf("re-received old regular-session quote: %v", err)
 	}
 
@@ -134,7 +134,7 @@ func TestEasyOrderUsesSourceAgeAndCanUseClosingQuoteAfterHours(t *testing.T) {
 	if err := e.store.UpsertQuote(ctx, quote, "{}"); err != nil {
 		t.Fatal(err)
 	}
-	_, _, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, in)
+	_, _, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, in, nil)
 	if err != nil || !fill.QuoteTime.Equal(quote.ReceivedAt) {
 		t.Fatalf("closing quote unavailable or lost its actual receipt timestamp: %+v %v", fill, err)
 	}
@@ -144,7 +144,7 @@ func TestEasyOrderUsesSourceAgeAndCanUseClosingQuoteAfterHours(t *testing.T) {
 	if err := e.store.UpsertQuote(ctx, quote, "{}"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := e.svc.PlaceEasy(ctx, e.user.ID, in); appErrCode(err) != "QUOTE_STALE" {
+	if _, _, _, err := e.svc.PlaceEasy(ctx, e.user.ID, in, nil); appErrCode(err) != "QUOTE_STALE" {
 		t.Fatalf("re-received expired closing quote: %v", err)
 	}
 }
@@ -153,18 +153,18 @@ func TestEasyCommandReplaysItsReceiptBeforeReadingNewQuote(t *testing.T) {
 	e := newEnv(t, rules.Easy, "1000")
 	ctx := context.Background()
 	in := OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", AmountJPY: "10000", Type: "easy", ExpectedPrice: "1000"}
-	key := &IdemMeta{Key: "confirmed", Hash: "original", Method: "POST", Path: "/api/v1/orders/easy"}
-	_, order, fill, err := e.svc.PlaceEasyWithKey(ctx, e.user.ID, in, key)
+	key := &storage.IdemCommand{Key: "confirmed", Hash: "original", Method: "POST", Path: "/api/v1/orders/easy"}
+	_, order, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, in, key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.quote("1250")
-	estimate, replayOrder, replayFill, err := e.svc.PlaceEasyWithKey(ctx, e.user.ID, in, key)
+	estimate, replayOrder, replayFill, err := e.svc.PlaceEasy(ctx, e.user.ID, in, key)
 	if err != nil || replayOrder.ID != order.ID || replayFill.ID != fill.ID || estimate.Price != "1000" {
 		t.Fatalf("replay did not return original fill: estimate=%s order=%s fill=%s err=%v", estimate.Price, replayOrder.ID, replayFill.ID, err)
 	}
 	key.Hash = "different"
-	if _, _, _, err := e.svc.PlaceEasyWithKey(ctx, e.user.ID, in, key); appErrCode(err) != "IDEMPOTENCY_CONFLICT" {
+	if _, _, _, err := e.svc.PlaceEasy(ctx, e.user.ID, in, key); appErrCode(err) != "IDEMPOTENCY_CONFLICT" {
 		t.Fatalf("different command under the same key: %v", err)
 	}
 }
@@ -190,7 +190,7 @@ func TestEasyCommandRechecksPriceInsideCommit(t *testing.T) {
 		}
 		return e.now
 	}
-	if _, _, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, in); appErrCode(err) != "PRICE_CHANGED" || fill.ID != "" || !moved {
+	if _, _, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, in, nil); appErrCode(err) != "PRICE_CHANGED" || fill.ID != "" || !moved {
 		t.Fatalf("order filled after the quote moved: %v (%+v)", err, fill)
 	}
 }

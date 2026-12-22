@@ -41,7 +41,7 @@ func TestOrderMaintenancePublishesOnlyCommittedStatusChanges(t *testing.T) {
 	_, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{
 		AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", Product: "CASH",
 		Type: "LIMIT", Quantity: "100", LimitPrice: "900",
-	})
+	}, nil)
 	if err != nil || len(orders) != 1 || orders[0].ExpiresAt == nil {
 		t.Fatalf("failed to create waiting day order: %v, %+v", err, orders)
 	}
@@ -114,7 +114,7 @@ func TestInvalidBracketPriceCannotCreateUnprotectedPosition(t *testing.T) {
 		if _, err := e.svc.EstimateOrder(ctx, e.user.ID, in); err == nil {
 			t.Fatalf("estimate accepted invalid stop: %q", price)
 		}
-		if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, in); err == nil {
+		if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, in, nil); err == nil {
 			t.Fatalf("placement accepted invalid stop: %q", price)
 		}
 	}

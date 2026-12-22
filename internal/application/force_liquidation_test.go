@@ -18,7 +18,7 @@ func TestForceLiquidationCancelsPositionCloseOrdersAndFillsRemainder(t *testing.
 	ctx := context.Background()
 
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}); err != nil {
+		Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	positions, err := e.store.MarginPositions(ctx, e.acc.ID, false)
@@ -31,7 +31,7 @@ func TestForceLiquidationCancelsPositionCloseOrdersAndFillsRemainder(t *testing.
 	// cancel both legs before it can close the remainder.
 	_, closeOrders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
 		Side: "SELL", Product: "MARGIN", Effect: "CLOSE", Type: "OCO", Quantity: "1000", LimitPrice: "1100", StopPrice: "900",
-		TIF: "DAY", MarginPositionID: p.ID})
+		TIF: "DAY", MarginPositionID: p.ID}, nil)
 	if err != nil || len(closeOrders) != 2 {
 		t.Fatalf("OCO close orders=%d err=%v", len(closeOrders), err)
 	}
@@ -49,11 +49,11 @@ func TestForceLiquidationCancelsPositionCloseOrdersAndFillsRemainder(t *testing.
 
 	// A cash sell order is unrelated to this margin position and must survive.
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "MARKET", Quantity: "100"}); err != nil {
+		Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "MARKET", Quantity: "100"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	_, cashSells, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Product: "CASH", Effect: "CLOSE", Type: "LIMIT", Quantity: "100", LimitPrice: "1200", TIF: "DAY"})
+		Side: "SELL", Product: "CASH", Effect: "CLOSE", Type: "LIMIT", Quantity: "100", LimitPrice: "1200", TIF: "DAY"}, nil)
 	if err != nil || len(cashSells) != 1 {
 		t.Fatalf("cash sell=%d err=%v", len(cashSells), err)
 	}
@@ -113,14 +113,14 @@ func TestForceLiquidationFailureRollsBackCloseOrderCancellationAndKeepsCall(t *t
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}); err != nil {
+		Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	positions, _ := e.store.MarginPositions(ctx, e.acc.ID, false)
 	p := positions[0]
 	_, closeOrders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
 		Side: "SELL", Product: "MARGIN", Effect: "CLOSE", Type: "OCO", Quantity: "1000", LimitPrice: "1100", StopPrice: "900",
-		TIF: "DAY", MarginPositionID: p.ID})
+		TIF: "DAY", MarginPositionID: p.ID}, nil)
 	if err != nil || len(closeOrders) != 2 {
 		t.Fatalf("OCO close orders=%d err=%v", len(closeOrders), err)
 	}
@@ -169,7 +169,7 @@ func TestMarginCheckJPOnlyDoesNotRequireUSDJPY(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}); err != nil {
+		Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.store.DB.ExecContext(ctx, "DELETE FROM quotes WHERE instrument_id='FX:USDJPY'"); err != nil {
@@ -201,7 +201,7 @@ func TestForceLiquidationContinuesEligiblePositionWhenAnotherQuoteIsIneligible(t
 	}
 	for _, instrumentID := range []string{e.inst.ID, second.ID} {
 		if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: instrumentID,
-			Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}); err != nil {
+			Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -250,7 +250,7 @@ func TestForceLiquidationDoesNotStartAfterQuoteOrDepositRecovery(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}); err != nil {
+		Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.store.AddMarginCall(ctx, e.acc.ID, "old breach", "JP", e.now.Add(-time.Minute)); err != nil {
@@ -267,7 +267,7 @@ func TestForceLiquidationDoesNotStartAfterQuoteOrDepositRecovery(t *testing.T) {
 		t.Fatalf("recovered quote position=%d", len(positions))
 	}
 	e.quote("850")
-	if _, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("1000000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("1000000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	n, err = e.svc.forceLiquidate(ctx, e.acc, "DEADLINE")
@@ -288,7 +288,7 @@ func TestForceLiquidationWithUnrecordedRuleVersion(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}); err != nil {
+		Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.store.DB.Exec(`UPDATE margin_positions SET rule_version='never-recorded'`); err != nil {

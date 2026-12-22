@@ -46,11 +46,11 @@ func TestSplitAdjustsSpotMarginOrdersReservationsAndBasis(t *testing.T) {
 	ctx := context.Background()
 	e.fullBuy("100", "MARKET", "", "", "")
 	if _, os, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "OCO", LimitPrice: "1200", StopPrice: "900", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil || len(os) != 2 {
+		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "OCO", LimitPrice: "1200", StopPrice: "900", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil || len(os) != 2 {
 		t.Fatalf("oco: %v %+v", err, os)
 	}
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Quantity: "100", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil {
+		Side: "SELL", Quantity: "100", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The split goes ex on the next market-local date; all buys/orders below
@@ -104,9 +104,9 @@ func TestReverseSplitAndTransferredBasis(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
 	e.fullBuy("100", "MARKET", "", "", "")
-	dst, _ := e.svc.CreateAccount(ctx, e.user.ID, "dest", rules.Full, money.Must("0", money.JPY))
+	dst, _ := e.svc.CreateAccount(ctx, e.user.ID, "dest", rules.Full, money.Must("0", money.JPY), nil)
 	if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID,
-		Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}); err != nil {
+		Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.setNow(nextDay(e.now))
@@ -166,12 +166,12 @@ func TestLateDividendAfterSellAndPartialTransferReconstructsExDateOwners(t *test
 	ctx := context.Background()
 	e.fullBuy("300", "MARKET", "", "", "")
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil {
+		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	dst, _ := e.svc.CreateAccount(ctx, e.user.ID, "dest", rules.Full, money.Must("0", money.JPY))
+	dst, _ := e.svc.CreateAccount(ctx, e.user.ID, "dest", rules.Full, money.Must("0", money.JPY), nil)
 	if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID,
-		Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}); err != nil {
+		Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	// All trades occurred on Nov 30. The late announcement on Dec 1 goes ex
@@ -200,9 +200,9 @@ func TestLateDividendAfterFullTransferPaysDestinationOnly(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
 	e.fullBuy("100", "MARKET", "", "", "")
-	dst, _ := e.svc.CreateAccount(ctx, e.user.ID, "dest", rules.Full, money.Must("0", money.JPY))
+	dst, _ := e.svc.CreateAccount(ctx, e.user.ID, "dest", rules.Full, money.Must("0", money.JPY), nil)
 	if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID,
-		Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}); err != nil {
+		Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.setNow(nextDay(e.now))
@@ -232,7 +232,7 @@ func TestClosedShortStillCompensatesLateDividend(t *testing.T) {
 	// Open a short before the ex-date, then cover it before the provider
 	// announces the dividend.
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Quantity: "100", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil {
+		Side: "SELL", Quantity: "100", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	positions, _ := e.store.MarginPositions(ctx, e.acc.ID, false)
@@ -242,7 +242,7 @@ func TestClosedShortStillCompensatesLateDividend(t *testing.T) {
 	e.setNow(nextDay(e.now))
 	e.quote("1000")
 	if _, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Quantity: "100", Product: "MARGIN", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", MarginPositionID: positions[0].ID, SettlementCurrency: "JPY"}); err != nil {
+		Side: "BUY", Quantity: "100", Product: "MARGIN", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", MarginPositionID: positions[0].ID, SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatal(err)
 	} else if len(orders) == 0 || orders[0].Status != "FILLED" {
 		t.Fatalf("short cover not filled: %+v", orders)
@@ -366,12 +366,12 @@ func TestLateDividendAfterExDateSaleAndTransferKeepsEntitlement(t *testing.T) {
 	e.setNow(nextDay(e.now))
 	e.quote("1000")
 	if _, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil || len(orders) != 1 || orders[0].Status != "FILLED" {
+		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil || len(orders) != 1 || orders[0].Status != "FILLED" {
 		t.Fatalf("sale after ex-date: %v %+v", err, orders)
 	}
-	dst, _ := e.svc.CreateAccount(ctx, e.user.ID, "dest", rules.Full, money.Must("0", money.JPY))
+	dst, _ := e.svc.CreateAccount(ctx, e.user.ID, "dest", rules.Full, money.Must("0", money.JPY), nil)
 	if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID,
-		Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}); err != nil {
+		Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.setNow(nextDay(e.now))
@@ -400,11 +400,11 @@ func TestLateSplitDoesNotTouchPostEventPurchaseMarginOrOrder(t *testing.T) {
 	e.quote("1200")
 	e.fullBuy("100", "MARKET", "", "", "")
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "OCO", LimitPrice: "1500", StopPrice: "900", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil {
+		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "OCO", LimitPrice: "1500", StopPrice: "900", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Quantity: "100", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil {
+		Side: "SELL", Quantity: "100", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	day := e.now.Format("2006-01-02")
@@ -462,12 +462,12 @@ func TestLateSplitAfterPostEventSaleAndTransfer(t *testing.T) {
 	e.setNow(nextDay(e.now))
 	e.quote("1000")
 	if _, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil || len(orders) != 1 || orders[0].Status != "FILLED" {
+		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil || len(orders) != 1 || orders[0].Status != "FILLED" {
 		t.Fatalf("sale %v %+v", err, orders)
 	}
-	dst, _ := e.svc.CreateAccount(ctx, e.user.ID, "dest", rules.Full, money.Must("0", money.JPY))
+	dst, _ := e.svc.CreateAccount(ctx, e.user.ID, "dest", rules.Full, money.Must("0", money.JPY), nil)
 	if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID,
-		Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}); err != nil {
+		Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	day := e.now.Format("2006-01-02")
@@ -654,7 +654,7 @@ func openMargin200(t *testing.T, e *testEnv, side string) storage.MarginPosition
 	t.Helper()
 	ctx := context.Background()
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: side, Quantity: "200", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil {
+		Side: side, Quantity: "200", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	ps, _ := e.store.MarginPositions(ctx, e.acc.ID, false)
@@ -668,7 +668,7 @@ func openMargin(t *testing.T, e *testEnv, side string) storage.MarginPosition {
 	t.Helper()
 	ctx := context.Background()
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: side, Quantity: "100", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil {
+		Side: side, Quantity: "100", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	ps, _ := e.store.MarginPositions(ctx, e.acc.ID, false)
@@ -697,7 +697,7 @@ func TestLateSplitMarginPartialCloseReplaysEntryDepositAndRealizedPNL(t *testing
 			e.quote(tc.closePrice)
 			if _, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
 				Side: tc.closeSide, Quantity: "100", Product: "MARGIN", Effect: "CLOSE", Type: "MARKET", TIF: "DAY",
-				MarginPositionID: p.ID, SettlementCurrency: "JPY"}); err != nil || len(orders) != 1 || orders[0].Status != "FILLED" {
+				MarginPositionID: p.ID, SettlementCurrency: "JPY"}, nil); err != nil || len(orders) != 1 || orders[0].Status != "FILLED" {
 				t.Fatalf("partial close %v %+v", err, orders)
 			}
 			day := e.now.Format("2006-01-02")
@@ -737,12 +737,12 @@ func TestLateSplitMarginAfterFullTransferAndPartialTransfer(t *testing.T) {
 	e.quote("1100")
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
 		Side: "SELL", Quantity: "100", Product: "MARGIN", Effect: "CLOSE", Type: "MARKET", TIF: "DAY",
-		MarginPositionID: p.ID, SettlementCurrency: "JPY"}); err != nil {
+		MarginPositionID: p.ID, SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	dst, _ := e.svc.CreateAccount(ctx, e.user.ID, "margin-dest", rules.Full, money.Must("0", money.JPY))
+	dst, _ := e.svc.CreateAccount(ctx, e.user.ID, "margin-dest", rules.Full, money.Must("0", money.JPY), nil)
 	if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID,
-		Margin: []storage.TransferMargin{{PositionID: p.ID, Quantity: "20"}}}); err != nil {
+		Margin: []storage.TransferMargin{{PositionID: p.ID, Quantity: "20"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	day := e.now.Format("2006-01-02")
@@ -898,7 +898,7 @@ func TestLateSplitFullyClosedMarginCreatesCanonicalSuccessor(t *testing.T) {
 			e.quote("500")
 			if _, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
 				Side: tc.closeSide, Quantity: "200", Product: "MARGIN", Effect: "CLOSE", Type: "MARKET", TIF: "DAY",
-				MarginPositionID: p.ID, SettlementCurrency: "JPY"}); err != nil || len(orders) != 1 || orders[0].Status != "FILLED" {
+				MarginPositionID: p.ID, SettlementCurrency: "JPY"}, nil); err != nil || len(orders) != 1 || orders[0].Status != "FILLED" {
 				t.Fatalf("full close %v %+v", err, orders)
 			}
 			if open, _ := e.store.MarginPositions(ctx, e.acc.ID, false); len(open) != 0 {

@@ -12,7 +12,7 @@ import (
 
 func audit5Trade(t *testing.T, e *testEnv, account, side, qty, effect, pid string) string {
 	t.Helper()
-	_, _, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: account, InstrumentID: e.inst.ID, Side: side, Quantity: qty, Product: "MARGIN", Effect: effect, MarginPositionID: pid, Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+	_, _, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: account, InstrumentID: e.inst.ID, Side: side, Quantity: qty, Product: "MARGIN", Effect: effect, MarginPositionID: pid, Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestClosedPreEventReduction(t *testing.T) {
 func TestOpeningIdentityAcrossAccounts(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	b, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("2000000", money.JPY))
+	b, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("2000000", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

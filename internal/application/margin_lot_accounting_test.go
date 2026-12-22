@@ -12,7 +12,7 @@ import (
 
 func audit15Move(t *testing.T, e *testEnv, from, to, pid, qty string) {
 	t.Helper()
-	if _, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: from, ToAccountID: to, Margin: []storage.TransferMargin{{PositionID: pid, Quantity: qty}}}); err != nil {
+	if _, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: from, ToAccountID: to, Margin: []storage.TransferMargin{{PositionID: pid, Quantity: qty}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 }

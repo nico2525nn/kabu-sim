@@ -11,13 +11,13 @@ import (
 
 func audit12Spot(t *testing.T, e *testEnv, account, side, qty string) {
 	t.Helper()
-	if _, _, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: account, InstrumentID: e.inst.ID, Side: side, Quantity: qty, Product: "CASH", Effect: map[string]string{"BUY": "OPEN", "SELL": "CLOSE"}[side], Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil {
+	if _, _, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: account, InstrumentID: e.inst.ID, Side: side, Quantity: qty, Product: "CASH", Effect: map[string]string{"BUY": "OPEN", "SELL": "CLOSE"}[side], Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatal(err)
 	}
 }
 func audit12Deposit(t *testing.T, e *testEnv, account string) {
 	t.Helper()
-	if _, err := e.svc.Deposit(context.Background(), e.user.ID, account, money.Must("100000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(context.Background(), e.user.ID, account, money.Must("100000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -57,7 +57,7 @@ func TestSpotTransferSellSameTime(t *testing.T) {
 	e.setNow(e.now.Add(24 * time.Hour))
 	e.quote("800")
 	ex := e.now.Format("2006-01-02")
-	if _, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}); err != nil {
+	if _, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	audit12Spot(t, e, b.ID, "SELL", "100")

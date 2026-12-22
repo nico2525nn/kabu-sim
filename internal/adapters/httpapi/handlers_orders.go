@@ -37,7 +37,7 @@ func (s *Server) handleEasyOrder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	estimate, order, fill, err := s.svc.PlaceEasyWithKey(r.Context(), info.User.ID, in, idemFrom(r))
+	estimate, order, fill, err := s.svc.PlaceEasy(r.Context(), info.User.ID, in, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -51,7 +51,7 @@ func (s *Server) handlePlaceOrder(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	estimate, orders, fills, err := s.svc.PlaceFullWithKey(r.Context(), info.User.ID, in, idemFrom(r))
+	estimate, orders, fills, err := s.svc.PlaceFull(r.Context(), info.User.ID, in, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return

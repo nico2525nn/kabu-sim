@@ -12,14 +12,14 @@ import (
 func TestPostEventMarginTransferBasis(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	dst, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY))
+	dst, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pid := audit5Trade(t, e, e.acc.ID, "BUY", "1000", "OPEN", "")
 	e.setNow(e.now.Add(24 * time.Hour))
 	e.quote("800")
-	if _, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID, Margin: []storage.TransferMargin{{PositionID: pid, Quantity: "100"}}}); err != nil {
+	if _, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID, Margin: []storage.TransferMargin{{PositionID: pid, Quantity: "100"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	audit5Split(t, e, "audit8-after-event-transfer", e.now.Format("2006-01-02"))
@@ -62,7 +62,7 @@ func TestSuccessorDoesNotAccrueSameDayTwice(t *testing.T) {
 func TestPartialTransferDoesNotAccrueSameDayTwice(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	dst, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY))
+	dst, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestPartialTransferDoesNotAccrueSameDayTwice(t *testing.T) {
 	if err = e.store.AccrueMarginPositions(ctx, e.acc.ID, e.now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID, Margin: []storage.TransferMargin{{PositionID: pid, Quantity: "100"}}}); err != nil {
+	if _, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID, Margin: []storage.TransferMargin{{PositionID: pid, Quantity: "100"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	ps, _ := e.store.MarginPositions(ctx, dst.ID, false)

@@ -49,7 +49,7 @@ type TransferResult struct {
 // owned by the same user in one transaction. Related open close orders and
 // reservations move with a full asset. Partial transfers are rejected while
 // related orders exist; this is the documented split-avoidance policy.
-func (s *Store) Transfer(ctx context.Context, in TransferInput, meta *IdemCommand) (TransferResult, error) {
+func (s *Store) Transfer(ctx context.Context, in TransferInput, cmd *IdemCommand) (TransferResult, error) {
 	if in.FromAccountID == in.ToAccountID {
 		return TransferResult{}, Err("VALIDATION", "移行元と移行先が同じです", 400)
 	}
@@ -58,7 +58,7 @@ func (s *Store) Transfer(ctx context.Context, in TransferInput, meta *IdemComman
 	}
 	var result TransferResult
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		if done, err := s.ReplayTx(ctx, tx, in.UserID, meta, &result); err != nil || done {
+		if done, err := s.ReplayTx(ctx, tx, in.UserID, cmd, &result); err != nil || done {
 			return err
 		}
 		t := &transferTx{s: s, tx: tx, in: in, id: NewID("trf"), at: s.now()}
@@ -66,7 +66,7 @@ func (s *Store) Transfer(ctx context.Context, in TransferInput, meta *IdemComman
 		if result, err = t.run(ctx); err != nil {
 			return err
 		}
-		return s.SaveReceiptTx(ctx, tx, in.UserID, meta, 201, result)
+		return s.SaveReceiptTx(ctx, tx, in.UserID, cmd, 201, result)
 	})
 	if err != nil {
 		return TransferResult{}, err

@@ -21,7 +21,7 @@ func TestAndroidEmptyRemainderBodySellsChangedQuantity(t *testing.T) {
 		t.Fatal(err)
 	}
 	buy := func(amount string) {
-		_, _, _, err := svc.PlaceEasy(context.Background(), res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203", Side: "BUY", AmountJPY: amount, Type: "easy"})
+		_, _, _, err := svc.PlaceEasy(context.Background(), res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203", Side: "BUY", AmountJPY: amount, Type: "easy"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +54,7 @@ func TestRemainderResponseLossMustKeepDurableReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, err = svc.PlaceEasy(context.Background(), res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203", Side: "BUY", AmountJPY: "10010", Type: "easy"})
+	_, _, _, err = svc.PlaceEasy(context.Background(), res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203", Side: "BUY", AmountJPY: "10010", Type: "easy"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestMalformedRemainderMustNotExecute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, err = svc.PlaceEasy(context.Background(), res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203", Side: "BUY", AmountJPY: "10010", Type: "easy"})
+	_, _, _, err = svc.PlaceEasy(context.Background(), res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203", Side: "BUY", AmountJPY: "10010", Type: "easy"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

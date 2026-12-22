@@ -11,7 +11,7 @@ import (
 
 func audit10B(t *testing.T, e *testEnv) storage.Account {
 	t.Helper()
-	b, err := e.svc.CreateAccount(context.Background(), e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY))
+	b, err := e.svc.CreateAccount(context.Background(), e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func audit10Move(t *testing.T, e *testEnv, b storage.Account, pids ...string) {
 	for _, p := range pids {
 		ms = append(ms, storage.TransferMargin{PositionID: p, Quantity: "100"})
 	}
-	_, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Margin: ms})
+	_, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Margin: ms}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

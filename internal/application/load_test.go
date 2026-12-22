@@ -61,7 +61,7 @@ func TestMultiuserLoadHasIsolatedBoundedLedgers(t *testing.T) {
 			defer wg.Done()
 			for n := 0; n < perUser; n++ {
 				_, orders, _, err := svc.PlaceFull(ctx, res.User.ID, OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203",
-					Side: "BUY", Quantity: "100", Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+					Side: "BUY", Quantity: "100", Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 				if err != nil {
 					errs <- fmt.Errorf("user %s order %d: %w", res.User.Email, n, err)
 					return
@@ -143,19 +143,19 @@ func TestSoakOrderQuoteCycle(t *testing.T) {
 			local := 0
 			for time.Now().Before(deadline) {
 				_, orders, _, err := svc.PlaceFull(ctx, res.User.ID, OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203",
-					Side: "BUY", Quantity: "100", Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+					Side: "BUY", Quantity: "100", Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 				if err != nil || len(orders) != 1 || orders[0].Status != "FILLED" {
 					errs <- fmt.Errorf("soak buy: %v %+v", err, orders)
 					return
 				}
 				_, orders, _, err = svc.PlaceFull(ctx, res.User.ID, OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203",
-					Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+					Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 				if err != nil || len(orders) != 1 || orders[0].Status != "FILLED" {
 					errs <- fmt.Errorf("soak sell: %v %+v", err, orders)
 					return
 				}
 				_, orders, _, err = svc.PlaceFull(ctx, res.User.ID, OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203",
-					Side: "BUY", Quantity: "100", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: "1", TIF: "DAY", SettlementCurrency: "JPY"})
+					Side: "BUY", Quantity: "100", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: "1", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 				if err != nil || len(orders) != 1 {
 					errs <- fmt.Errorf("soak limit: %v %+v", err, orders)
 					return

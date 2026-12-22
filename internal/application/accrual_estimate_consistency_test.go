@@ -29,7 +29,7 @@ func TestEstimateAsOfMatchesExecution(t *testing.T) {
 			_, _, fills, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{
 				AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", Quantity: qty,
 				Product: "MARGIN", Effect: "CLOSE", MarginPositionID: pid, Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY",
-			})
+			}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -52,7 +52,7 @@ func TestEstimateAsOfMatchesExecution(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := e.svc.Transfer(ctx, e.user.ID, in)
+		result, err := e.svc.Transfer(ctx, e.user.ID, in, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

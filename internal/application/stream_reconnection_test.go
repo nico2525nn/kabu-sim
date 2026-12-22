@@ -27,7 +27,7 @@ func TestStreamReconnectSameSetFillsSecondOrder(t *testing.T) {
 	var placed []string
 	for _, limit := range []string{"900", "800"} {
 		_, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-			Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: limit, Quantity: "100", TIF: "GTC", SettlementCurrency: "JPY"})
+			Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: limit, Quantity: "100", TIF: "GTC", SettlementCurrency: "JPY"}, nil)
 		if err != nil || len(orders) != 1 {
 			t.Fatalf("order %s: %v %+v", limit, err, orders)
 		}
@@ -79,7 +79,7 @@ func TestStartQuoteStreamRetriesUntilCollectorAppears(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	_, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: "900", Quantity: "100", TIF: "GTC", SettlementCurrency: "JPY"})
+		Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: "900", Quantity: "100", TIF: "GTC", SettlementCurrency: "JPY"}, nil)
 	if err != nil || len(orders) != 1 {
 		t.Fatalf("order %v %+v", err, orders)
 	}

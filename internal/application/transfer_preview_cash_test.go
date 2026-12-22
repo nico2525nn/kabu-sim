@@ -14,7 +14,7 @@ import (
 func TestTransferPreviewRejectsCashBeyondAvailable(t *testing.T) {
 	e := newEnv(t, rules.Easy, "1000")
 	ctx := context.Background()
-	dest, err := e.svc.CreateAccount(ctx, e.user.ID, "移行先", rules.Easy, money.Money{Currency: money.JPY, Amount: decimal.Zero})
+	dest, err := e.svc.CreateAccount(ctx, e.user.ID, "移行先", rules.Easy, money.Money{Currency: money.JPY, Amount: decimal.Zero}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestTransferPreviewRejectsCashBeyondAvailable(t *testing.T) {
 func TestTransferPreviewSumsCashRowsPerCurrency(t *testing.T) {
 	e := newEnv(t, rules.Easy, "1000")
 	ctx := context.Background()
-	dest, err := e.svc.CreateAccount(ctx, e.user.ID, "移行先", rules.Easy, money.Money{Currency: money.JPY, Amount: decimal.Zero})
+	dest, err := e.svc.CreateAccount(ctx, e.user.ID, "移行先", rules.Easy, money.Money{Currency: money.JPY, Amount: decimal.Zero}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

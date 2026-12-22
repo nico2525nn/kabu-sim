@@ -179,7 +179,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, storage.Err("VALIDATION", "初期資金は0以上の半角数字で入力してください", 400))
 		return
 	}
-	acc, err := s.svc.CreateAccountWithKey(r.Context(), info.User.ID, req.Name, mode, m, idemFrom(r))
+	acc, err := s.svc.CreateAccount(r.Context(), info.User.ID, req.Name, mode, m, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -245,7 +245,7 @@ func (s *Server) handleDeposit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, storage.Err("VALIDATION", "金額は半角数字で入力してください", 400))
 		return
 	}
-	out, err := s.svc.DepositWithKey(r.Context(), info.User.ID, r.PathValue("id"), amount, idemFrom(r))
+	out, err := s.svc.Deposit(r.Context(), info.User.ID, r.PathValue("id"), amount, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -321,7 +321,7 @@ func (s *Server) handleSellRemainder(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, storage.Err("VALIDATION", "quantity, price and expectedVersion are required", 400))
 		return
 	}
-	o, f, err := s.svc.SellRemainderWithKey(r.Context(), info.User.ID, r.PathValue("id"), r.PathValue("iid"), req.Memo,
+	o, f, err := s.svc.SellRemainder(r.Context(), info.User.ID, r.PathValue("id"), r.PathValue("iid"), req.Memo,
 		req.Quantity, req.Price, req.ExpectedVersion, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)

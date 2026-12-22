@@ -158,15 +158,11 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 	return preview, nil
 }
 
-func (s *Service) Transfer(ctx context.Context, userID string, in storage.TransferInput) (storage.TransferResult, error) {
-	return s.TransferWithKey(ctx, userID, in, nil)
-}
-
-func (s *Service) TransferWithKey(ctx context.Context, userID string, in storage.TransferInput, meta *IdemMeta) (storage.TransferResult, error) {
+func (s *Service) Transfer(ctx context.Context, userID string, in storage.TransferInput, cmd *storage.IdemCommand) (storage.TransferResult, error) {
 	in.UserID = userID
-	res, err := s.Store.Transfer(ctx, in, meta)
+	res, err := s.Store.Transfer(ctx, in, cmd)
 	if err != nil {
-		return storage.TransferResult{}, storage.NotFoundAs(err, storage.Err("FORBIDDEN", "口座を操作できません", 403))
+		return storage.TransferResult{}, err
 	}
 	s.PublishUser(userID, "transfer", map[string]any{"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "transferId": res.ID})
 	s.notify(ctx, userID, "TRANSFER", "口座間移行", "資産を移行しました", map[string]any{"transferId": res.ID,

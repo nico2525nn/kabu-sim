@@ -36,12 +36,12 @@ func (s *Service) fireAlert(ctx context.Context, a storage.Alert, price, body st
 	return s.Store.TriggerAlert(ctx, a.ID, price)
 }
 
-func (s *Service) CreateAlert(ctx context.Context, userID, instrumentID, condition, price string, meta *IdemMeta) (storage.Alert, error) {
+func (s *Service) CreateAlert(ctx context.Context, userID, instrumentID, condition, price string, cmd *storage.IdemCommand) (storage.Alert, error) {
 	in, err := s.instrument(ctx, instrumentID)
 	if err != nil {
 		return storage.Alert{}, err
 	}
-	a, replayed, err := s.Store.CreateAlert(ctx, userID, instrumentID, in.LocalSymbol, condition, price, meta)
+	a, replayed, err := s.Store.CreateAlert(ctx, userID, instrumentID, in.LocalSymbol, condition, price, cmd)
 	if err != nil || replayed {
 		return a, err
 	}
@@ -179,11 +179,7 @@ func (s *Service) ConvertQuote(ctx context.Context, from, to money.Currency, amo
 
 // Convert executes a manual FX conversion. It is an internal balance change,
 // not external funding, so it does not update the TWR flow chain.
-func (s *Service) Convert(ctx context.Context, userID, accountID string, from, to money.Currency, amount decimal.Decimal) (ConversionQuote, error) {
-	return s.ConvertWithKey(ctx, userID, accountID, from, to, amount, nil)
-}
-
-func (s *Service) ConvertWithKey(ctx context.Context, userID, accountID string, from, to money.Currency, amount decimal.Decimal, meta *IdemMeta) (ConversionQuote, error) {
+func (s *Service) Convert(ctx context.Context, userID, accountID string, from, to money.Currency, amount decimal.Decimal, cmd *storage.IdemCommand) (ConversionQuote, error) {
 	if _, err := s.Store.AccountOwned(ctx, userID, accountID); err != nil {
 		return ConversionQuote{}, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
 	}
@@ -193,7 +189,7 @@ func (s *Service) ConvertWithKey(ctx context.Context, userID, accountID string, 
 	}
 	err = s.Store.Tx(ctx, func(tx *sql.Tx) error {
 		var saved ConversionQuote
-		if done, err := s.Store.ReplayTx(ctx, tx, userID, meta, &saved); err != nil || done {
+		if done, err := s.Store.ReplayTx(ctx, tx, userID, cmd, &saved); err != nil || done {
 			q = saved
 			return err
 		}
@@ -213,7 +209,7 @@ func (s *Service) ConvertWithKey(ctx context.Context, userID, accountID string, 
 		if err := s.Store.BumpAccountVersion(ctx, tx, accountID); err != nil {
 			return err
 		}
-		return s.Store.SaveReceiptTx(ctx, tx, userID, meta, 201, q)
+		return s.Store.SaveReceiptTx(ctx, tx, userID, cmd, 201, q)
 	})
 	if err != nil {
 		return ConversionQuote{}, err

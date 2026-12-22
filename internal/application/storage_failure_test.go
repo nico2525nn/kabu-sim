@@ -29,7 +29,7 @@ func (e *testEnv) failOn(event, when string) (restore func()) {
 
 func (e *testEnv) marginBuy(qty, tp, sl string) error {
 	_, _, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY",
-		Quantity: qty, Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY", TakeProfitPrice: tp, StopLossPrice: sl})
+		Quantity: qty, Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY", TakeProfitPrice: tp, StopLossPrice: sl}, nil)
 	return err
 }
 
@@ -80,14 +80,14 @@ func TestTransferRollsBackWhenTheMarginCallCannotMove(t *testing.T) {
 	if err != nil || len(ps) != 1 {
 		t.Fatalf("positions = %+v, %v", ps, err)
 	}
-	dst, err := e.svc.CreateAccount(ctx, e.user.ID, "dest", rules.Full, money.Must("0", money.JPY))
+	dst, err := e.svc.CreateAccount(ctx, e.user.ID, "dest", rules.Full, money.Must("0", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	restore := e.failOn("UPDATE ON margin_states", "NEW.call_status='CALL'")
 	defer restore()
 	if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID,
-		Margin: []storage.TransferMargin{{PositionID: ps[0].ID, Quantity: "5000"}}}); err == nil {
+		Margin: []storage.TransferMargin{{PositionID: ps[0].ID, Quantity: "5000"}}}, nil); err == nil {
 		t.Fatal("moved the position and dropped its margin call")
 	}
 	if ps, err := e.store.MarginPositions(ctx, e.acc.ID, false); err != nil || len(ps) != 1 {

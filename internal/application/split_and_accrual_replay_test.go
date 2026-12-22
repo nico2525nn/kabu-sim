@@ -92,7 +92,7 @@ func TestMultiIntervalMultiSplitTransferClose(t *testing.T) {
 				e.quote("1000")
 				audit18Accrue(t, e, e.acc.ID, b.ID)
 				for _, a := range []string{e.acc.ID, b.ID} {
-					if _, err := e.svc.Deposit(context.Background(), e.user.ID, a, money.Must("100000", money.JPY)); err != nil {
+					if _, err := e.svc.Deposit(context.Background(), e.user.ID, a, money.Must("100000", money.JPY), nil); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -191,13 +191,13 @@ func TestDepositAndCashOnlyFlowAllLots(t *testing.T) {
 					audit18Accrue(t, e, e.acc.ID, b.ID)
 				}
 				if transfer {
-					_, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Cash: []storage.TransferCash{{Currency: money.JPY, Amount: "200000"}}})
+					_, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Cash: []storage.TransferCash{{Currency: money.JPY, Amount: "200000"}}}, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
 				} else {
 					for _, a := range []string{e.acc.ID, b.ID} {
-						if _, err := e.svc.Deposit(context.Background(), e.user.ID, a, money.Must("200000", money.JPY)); err != nil {
+						if _, err := e.svc.Deposit(context.Background(), e.user.ID, a, money.Must("200000", money.JPY), nil); err != nil {
 							t.Fatal(err)
 						}
 					}

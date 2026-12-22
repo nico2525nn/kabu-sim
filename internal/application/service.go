@@ -270,7 +270,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (AuthResult, e
 	if accName == "" {
 		accName = "メイン口座"
 	}
-	acc, err := s.Store.CreateAccount(ctx, user.ID, accName, in.Mode, money.Money{Amount: funds, Currency: in.InitialCurrency})
+	acc, err := s.Store.CreateAccount(ctx, user.ID, accName, in.Mode, money.Money{Amount: funds, Currency: in.InitialCurrency}, nil)
 	if err != nil {
 		if derr := s.Store.DeleteUser(context.WithoutCancel(ctx), user.ID); derr != nil {
 			// The address stays taken by a user without an account.

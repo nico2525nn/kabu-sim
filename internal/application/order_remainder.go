@@ -14,25 +14,18 @@ import (
 
 // SellRemainder sells only the fractional part of a spot holding. It is
 // available after any mode change and does not require easy mode.
-func (s *Service) SellRemainder(ctx context.Context, userID, accountID, instrumentID, memo string) (storage.Order, storage.Fill, error) {
-	return s.SellRemainderCommand(ctx, userID, accountID, instrumentID, memo, "", "", 0)
-}
-
-// SellRemainderCommand executes the confirmed estimate snapshot. When quantity,
+//
+// It executes the confirmed estimate snapshot: when quantity,
 // price or expectedVersion are supplied they must still match the current
 // holding/quote/account version inside this transaction boundary.
-func (s *Service) SellRemainderCommand(ctx context.Context, userID, accountID, instrumentID, memo, quantity, price string, expectedVersion int) (storage.Order, storage.Fill, error) {
-	return s.SellRemainderWithKey(ctx, userID, accountID, instrumentID, memo, quantity, price, expectedVersion, nil)
-}
-
-func (s *Service) SellRemainderWithKey(ctx context.Context, userID, accountID, instrumentID, memo, quantity, price string, expectedVersion int, meta *IdemMeta) (storage.Order, storage.Fill, error) {
+func (s *Service) SellRemainder(ctx context.Context, userID, accountID, instrumentID, memo, quantity, price string, expectedVersion int, cmd *storage.IdemCommand) (storage.Order, storage.Fill, error) {
 	// Fields in the order of the handler's response: a repeat gets the same bytes.
 	type receipt struct {
 		Fill  storage.Fill  `json:"fill"`
 		Order storage.Order `json:"order"`
 	}
 	var saved receipt
-	if done, err := s.Store.Replay(ctx, userID, meta, &saved); err != nil || done {
+	if done, err := s.Store.Replay(ctx, userID, cmd, &saved); err != nil || done {
 		return saved.Order, saved.Fill, err
 	}
 	acc, err := s.Store.AccountOwned(ctx, userID, accountID)
@@ -105,7 +98,7 @@ func (s *Service) SellRemainderWithKey(ctx context.Context, userID, accountID, i
 	var f storage.Fill
 	replayed := false
 	err = s.Store.Tx(ctx, func(tx *sql.Tx) error {
-		if replayed, err = s.Store.ReplayTx(ctx, tx, userID, meta, &saved); err != nil || replayed {
+		if replayed, err = s.Store.ReplayTx(ctx, tx, userID, cmd, &saved); err != nil || replayed {
 			return err
 		}
 		// The snapshot was validated before the transaction for a fast error,
@@ -155,7 +148,7 @@ func (s *Service) SellRemainderWithKey(ctx context.Context, userID, accountID, i
 			return err
 		}
 		f = fill
-		return s.Store.SaveReceiptTx(ctx, tx, userID, meta, 200, receipt{Order: o, Fill: fill})
+		return s.Store.SaveReceiptTx(ctx, tx, userID, cmd, 200, receipt{Order: o, Fill: fill})
 	})
 	if err != nil {
 		return storage.Order{}, storage.Fill{}, err

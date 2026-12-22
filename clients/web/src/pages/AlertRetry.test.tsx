@@ -96,3 +96,20 @@ it('does not show an alert that was deleted before the retry', async () => {
   expect(server.alerts).toHaveLength(1)
   await screen.findByText('待機中')
 })
+
+it('keeps the key of a lost alert when another alert is deleted', async () => {
+  const server = serve()
+  await open('5000')
+  save()
+  await closed()
+  await open('3000')
+  server.lose = server.offline = true
+  save()
+  await screen.findByText('アラートを作成できません')
+  server.lose = server.offline = false
+  fireEvent.click(screen.getByRole('button', { name: '削除' }))
+  await waitFor(() => expect(screen.queryByText('待機中')).toBeNull())
+  save()
+  await closed()
+  expect(server.alerts.map((a) => a.price)).toEqual(['3000'])
+})

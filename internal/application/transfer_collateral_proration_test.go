@@ -70,7 +70,7 @@ func TestCollateralBasisProratesCloseTransferRestart(t *testing.T) {
 	if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{
 		FromAccountID: b.ID, ToAccountID: e.acc.ID,
 		Margin: []storage.TransferMargin{{PositionID: remaining, Quantity: "100"}},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	apos, err := e.store.MarginPositions(ctx, e.acc.ID, false)

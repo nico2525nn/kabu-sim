@@ -188,20 +188,12 @@ func (s *Service) AccountDetail(ctx context.Context, userID, accountID string) (
 	return out, nil
 }
 
-func (s *Service) CreateAccount(ctx context.Context, userID, name string, mode rules.Mode, amount money.Money) (storage.Account, error) {
-	return s.CreateAccountWithKey(ctx, userID, name, mode, amount, nil)
+func (s *Service) CreateAccount(ctx context.Context, userID, name string, mode rules.Mode, amount money.Money, cmd *storage.IdemCommand) (storage.Account, error) {
+	return s.Store.CreateAccount(ctx, userID, name, mode, amount, cmd)
 }
 
-func (s *Service) CreateAccountWithKey(ctx context.Context, userID, name string, mode rules.Mode, amount money.Money, meta *IdemMeta) (storage.Account, error) {
-	return s.Store.CreateAccountWithKey(ctx, userID, name, mode, amount, meta)
-}
-
-func (s *Service) Deposit(ctx context.Context, userID, accountID string, amount money.Money) (AccountSummary, error) {
-	return s.DepositWithKey(ctx, userID, accountID, amount, nil)
-}
-
-func (s *Service) DepositWithKey(ctx context.Context, userID, accountID string, amount money.Money, meta *IdemMeta) (AccountSummary, error) {
-	body, replayed, err := s.Store.DepositReceipt(ctx, userID, accountID, amount, meta)
+func (s *Service) Deposit(ctx context.Context, userID, accountID string, amount money.Money, cmd *storage.IdemCommand) (AccountSummary, error) {
+	body, replayed, err := s.Store.DepositReceipt(ctx, userID, accountID, amount, cmd)
 	if err != nil {
 		return AccountSummary{}, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
 	}

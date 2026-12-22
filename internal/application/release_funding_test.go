@@ -16,7 +16,7 @@ func TestFundingInUSDWaitsForAnObservedRate(t *testing.T) {
 	e := newEnv(t, rules.Easy, "1000")
 	ctx := context.Background()
 	usd := money.Money{Currency: money.USD, Amount: decimal.NewFromInt(100)}
-	from, err := e.store.CreateAccount(ctx, e.user.ID, "USD", rules.Easy, usd)
+	from, err := e.store.CreateAccount(ctx, e.user.ID, "USD", rules.Easy, usd, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestFundingInUSDWaitsForAnObservedRate(t *testing.T) {
 			t.Fatalf("expected FX_UNAVAILABLE, got %v", err)
 		}
 	}
-	_, err = e.store.CreateAccount(ctx, e.user.ID, "Unavailable", rules.Easy, usd)
+	_, err = e.store.CreateAccount(ctx, e.user.ID, "Unavailable", rules.Easy, usd, nil)
 	assertUnavailable(err)
 	_, _, err = e.store.DepositReceipt(ctx, e.user.ID, from.ID, usd, nil)
 	assertUnavailable(err)

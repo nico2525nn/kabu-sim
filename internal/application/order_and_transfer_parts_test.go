@@ -25,7 +25,7 @@ func TestMarginCloseEstimateIsWhatTheFillPays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, fills, err := e.svc.PlaceFull(ctx, e.user.ID, in)
+	_, _, fills, err := e.svc.PlaceFull(ctx, e.user.ID, in, nil)
 	if err != nil || len(fills) != 1 {
 		t.Fatalf("fills = %+v, %v", fills, err)
 	}
@@ -38,7 +38,7 @@ func TestEasyOrdersRefuseMargin(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, rules.Easy, "1000")
 	for _, effect := range []string{"OPEN", "CLOSE"} {
-		_, _, _, err := e.svc.PlaceEasy(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", AmountJPY: "10000", Product: "MARGIN", Effect: effect})
+		_, _, _, err := e.svc.PlaceEasy(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", AmountJPY: "10000", Product: "MARGIN", Effect: effect}, nil)
 		if appCode(err) != "MODE_BLOCKED" {
 			t.Errorf("easy margin %s = %v; want MODE_BLOCKED", effect, err)
 		}
@@ -55,12 +55,12 @@ func TestTransferredMarginOrderSaysSo(t *testing.T) {
 	if err != nil || len(positions) != 1 {
 		t.Fatal(positions, err)
 	}
-	to, err := e.svc.CreateAccount(ctx, e.user.ID, "to", rules.Full, money.Must("0", money.JPY))
+	to, err := e.svc.CreateAccount(ctx, e.user.ID, "to", rules.Full, money.Must("0", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: to.ID,
-		Margin: []storage.TransferMargin{{PositionID: positions[0].ID, Quantity: "100"}}}); err != nil {
+		Margin: []storage.TransferMargin{{PositionID: positions[0].ID, Quantity: "100"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	var moved, told int
@@ -96,7 +96,7 @@ func TestUnreadableSplitIsAnErrorAndStopsOnlyItself(t *testing.T) {
 	if err != nil || len(pending) != 1 || pending[0].ID != "good" {
 		t.Errorf("pending = %+v, %v; want only the readable one", pending, err)
 	}
-	if _, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("1000", money.JPY)); !errors.Is(err, storage.ErrCorrupt) {
+	if _, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("1000", money.JPY), nil); !errors.Is(err, storage.ErrCorrupt) {
 		t.Errorf("deposit = %v; want ErrCorrupt", err)
 	}
 }
@@ -110,7 +110,7 @@ func TestStorageFailureIsNotReportedAsNotFound(t *testing.T) {
 	calls := map[string]func() error{
 		"orders": func() error { _, _, err := e.svc.Orders(ctx, e.user.ID, e.acc.ID, nil, 10, ""); return err },
 		"deposit": func() error {
-			_, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("1", money.JPY))
+			_, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("1", money.JPY), nil)
 			return err
 		},
 		"estimate": func() error { _, err := e.svc.EstimateSellRemainder(ctx, e.user.ID, e.acc.ID, e.inst.ID); return err },

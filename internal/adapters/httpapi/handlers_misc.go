@@ -32,7 +32,7 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	res, err := s.svc.TransferWithKey(r.Context(), info.User.ID, in, idemFrom(r))
+	res, err := s.svc.Transfer(r.Context(), info.User.ID, in, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -88,7 +88,7 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, storage.Err("VALIDATION", "金額は半角数字で入力してください", 400))
 		return
 	}
-	q, err := s.svc.ConvertWithKey(r.Context(), info.User.ID, req.AccountID, money.Currency(strings.ToUpper(req.FromCurrency)), money.Currency(strings.ToUpper(req.ToCurrency)), amt, idemFrom(r))
+	q, err := s.svc.Convert(r.Context(), info.User.ID, req.AccountID, money.Currency(strings.ToUpper(req.FromCurrency)), money.Currency(strings.ToUpper(req.ToCurrency)), amt, idemFrom(r))
 	if err != nil {
 		writeErr(w, r, err)
 		return

@@ -25,7 +25,7 @@ func TestCorrectionPreservesFlowChainAndSource(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, rules.Full, "1000")
 			ctx := context.Background()
-			b, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY))
+			b, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -35,17 +35,17 @@ func TestCorrectionPreservesFlowChainAndSource(t *testing.T) {
 			if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{
 				FromAccountID: e.acc.ID, ToAccountID: b.ID,
 				Margin: []storage.TransferMargin{{PositionID: p, Quantity: "100"}},
-			}); err != nil {
+			}, nil); err != nil {
 				t.Fatal(err)
 			}
 			if depositBeforeSplit {
-				if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY)); err != nil {
+				if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY), nil); err != nil {
 					t.Fatal(err)
 				}
 				audit5Split(t, e, "audit9-chain-before", e.now.Format("2006-01-02"))
 			} else {
 				audit5Split(t, e, "audit9-chain-after", e.now.Format("2006-01-02"))
-				if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY)); err != nil {
+				if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY), nil); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -74,7 +74,7 @@ func TestCorrectionPreservesFlowChainAndSource(t *testing.T) {
 			if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{
 				AccountID: b.ID, InstrumentID: e.inst.ID, Side: "BUY", Quantity: "100",
 				Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY",
-			}); err != nil {
+			}, nil); err != nil {
 				t.Fatal(err)
 			}
 			e.setNow(e.now.Add(time.Hour))
@@ -125,7 +125,7 @@ func TestCorrectionPreservesFlowChainAndSource(t *testing.T) {
 func TestTWRKeepsPeriodsAcrossPriceMoveDeposit(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	b, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY))
+	b, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestTWRKeepsPeriodsAcrossPriceMoveDeposit(t *testing.T) {
 	if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{
 		FromAccountID: e.acc.ID, ToAccountID: b.ID,
 		Margin: []storage.TransferMargin{{PositionID: p, Quantity: "100"}},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	audit5Split(t, e, "audit9-periods", e.now.Format("2006-01-02"))
@@ -148,7 +148,7 @@ func TestTWRKeepsPeriodsAcrossPriceMoveDeposit(t *testing.T) {
 	if d1.TotalAssetsJPY != "1054996" || d1.FundingJPY != "1044996" || d1.InvestmentPNLJPY != "10000" {
 		t.Fatalf("period1 = total%s funding%s pnl%s, want 1054996/1044996/10000", d1.TotalAssetsJPY, d1.FundingJPY, d1.InvestmentPNLJPY)
 	}
-	if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	e.setNow(e.now.Add(time.Hour))
@@ -185,7 +185,7 @@ func TestTWRKeepsPeriodsAcrossPriceMoveDeposit(t *testing.T) {
 func TestLaterFlowAfterCorrectionIsNotDoubleAdjusted(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	b, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY))
+	b, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,11 +195,11 @@ func TestLaterFlowAfterCorrectionIsNotDoubleAdjusted(t *testing.T) {
 	if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{
 		FromAccountID: e.acc.ID, ToAccountID: b.ID,
 		Margin: []storage.TransferMargin{{PositionID: p, Quantity: "100"}},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	audit5Split(t, e, "audit9-double-1", e.now.Format("2006-01-02"))
-	if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	d1, err := e.svc.AccountDetail(ctx, e.user.ID, b.ID)
@@ -215,7 +215,7 @@ func TestLaterFlowAfterCorrectionIsNotDoubleAdjusted(t *testing.T) {
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{
 		AccountID: b.ID, InstrumentID: e.inst.ID, Side: "BUY", Quantity: "100",
 		Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY",
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.setNow(e.now.Add(time.Hour))
@@ -265,12 +265,12 @@ func TestRemainderServiceRetryReplaysWithoutSecondSale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	meta := &IdemMeta{Key: "r9-service-replay", Hash: "hash", Method: "POST", Path: "/sell-remainder"}
-	o1, f1, err := e.svc.SellRemainderWithKey(ctx, e.user.ID, e.acc.ID, e.inst.ID, "", est.Quantity, est.Price, est.ExpectedVersion, meta)
+	meta := &storage.IdemCommand{Key: "r9-service-replay", Hash: "hash", Method: "POST", Path: "/sell-remainder"}
+	o1, f1, err := e.svc.SellRemainder(ctx, e.user.ID, e.acc.ID, e.inst.ID, "", est.Quantity, est.Price, est.ExpectedVersion, meta)
 	if err != nil {
 		t.Fatal(err)
 	}
-	o2, f2, err := e.svc.SellRemainderWithKey(ctx, e.user.ID, e.acc.ID, e.inst.ID, "", est.Quantity, est.Price, est.ExpectedVersion, meta)
+	o2, f2, err := e.svc.SellRemainder(ctx, e.user.ID, e.acc.ID, e.inst.ID, "", est.Quantity, est.Price, est.ExpectedVersion, meta)
 	if err != nil {
 		t.Fatal(err)
 	}

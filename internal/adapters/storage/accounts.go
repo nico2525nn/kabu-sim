@@ -31,11 +31,7 @@ type Account struct {
 	UpdatedAt       time.Time      `json:"updatedAt"`
 }
 
-func (s *Store) CreateAccount(ctx context.Context, userID, name string, mode rules.Mode, initial money.Money) (Account, error) {
-	return s.CreateAccountWithKey(ctx, userID, name, mode, initial, nil)
-}
-
-func (s *Store) CreateAccountWithKey(ctx context.Context, userID, name string, mode rules.Mode, initial money.Money, meta *IdemCommand) (Account, error) {
+func (s *Store) CreateAccount(ctx context.Context, userID, name string, mode rules.Mode, initial money.Money, cmd *IdemCommand) (Account, error) {
 	if !mode.Valid() {
 		return Account{}, Err("VALIDATION", "mode must be EASY or FULL", 400)
 	}
@@ -55,7 +51,7 @@ func (s *Store) CreateAccountWithKey(ctx context.Context, userID, name string, m
 		var saved struct {
 			Account Account `json:"account"`
 		}
-		if done, err := s.ReplayTx(ctx, tx, userID, meta, &saved); err != nil || done {
+		if done, err := s.ReplayTx(ctx, tx, userID, cmd, &saved); err != nil || done {
 			acc = saved.Account
 			return err
 		}
@@ -82,7 +78,7 @@ func (s *Store) CreateAccountWithKey(ctx context.Context, userID, name string, m
 		if _, err := tx.ExecContext(ctx, `INSERT INTO margin_states(account_id,call_status,negative_equity_jpy,updated_at) VALUES(?,'NONE','0',?)`, acc.ID, fmtTime(now)); err != nil {
 			return err
 		}
-		return s.SaveReceiptTx(ctx, tx, userID, meta, 201, map[string]any{"account": acc})
+		return s.SaveReceiptTx(ctx, tx, userID, cmd, 201, map[string]any{"account": acc})
 	})
 	return acc, err
 }

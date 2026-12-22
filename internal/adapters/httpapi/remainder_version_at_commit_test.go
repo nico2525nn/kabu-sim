@@ -21,7 +21,7 @@ func TestRemainderVersionMustBeCheckedAtCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	buy := func(amount string) error {
-		_, _, _, err := svc.PlaceEasy(context.Background(), res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203", Side: "BUY", AmountJPY: amount, Type: "easy"})
+		_, _, _, err := svc.PlaceEasy(context.Background(), res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203", Side: "BUY", AmountJPY: amount, Type: "easy"}, nil)
 		return err
 	}
 	if err := buy("10010"); err != nil {

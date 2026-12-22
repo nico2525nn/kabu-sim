@@ -22,7 +22,7 @@ func TestStockStreamCurrencyMismatchIsRejectedBeforeLatestOrFill(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
 	_, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: "900", Quantity: "100", TIF: "GTC", SettlementCurrency: "JPY"})
+		Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: "900", Quantity: "100", TIF: "GTC", SettlementCurrency: "JPY"}, nil)
 	if err != nil || len(orders) != 1 {
 		t.Fatalf("order: %v %+v", err, orders)
 	}
@@ -53,7 +53,7 @@ func TestStockPollMarketAndCurrencyMustMatchBeforeLatestOrFill(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
 	_, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: "900", Quantity: "100", TIF: "GTC", SettlementCurrency: "JPY"})
+		Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: "900", Quantity: "100", TIF: "GTC", SettlementCurrency: "JPY"}, nil)
 	if err != nil || len(orders) != 1 {
 		t.Fatalf("order: %v %+v", err, orders)
 	}

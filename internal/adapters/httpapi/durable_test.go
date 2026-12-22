@@ -195,7 +195,7 @@ func TestDurableTransferReplay(t *testing.T) {
 	st, svc, ts, res, _ := durableSetup(t)
 	defer ts.Close()
 	defer st.Close()
-	dst, err := svc.CreateAccount(context.Background(), res.User.ID, "dest", rules.Full, money.Must("0", money.JPY))
+	dst, err := svc.CreateAccount(context.Background(), res.User.ID, "dest", rules.Full, money.Must("0", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestChartPrefsSavedPerAccountAndInstrument(t *testing.T) {
 		t.Fatalf("drawing roundtrip %+v", got["drawings"])
 	}
 	// A second account must not inherit the first account's drawing.
-	other, err := svc.CreateAccount(context.Background(), res.User.ID, "second", rules.Full, money.Must("0", money.JPY))
+	other, err := svc.CreateAccount(context.Background(), res.User.ID, "second", rules.Full, money.Must("0", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +508,7 @@ func TestRemainderEstimateAndConfirmedSnapshotOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := svc.PlaceEasy(context.Background(), res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203", Side: "BUY", AmountJPY: "10010", Type: "easy"}); err != nil {
+	if _, _, _, err := svc.PlaceEasy(context.Background(), res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "JP:7203", Side: "BUY", AmountJPY: "10010", Type: "easy"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	code, b := call(t, ts, res.Token, "GET", "/api/v1/accounts/"+res.Account.ID+"/holdings/JP:7203/sell-remainder/estimate", nil, "")

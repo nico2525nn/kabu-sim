@@ -23,12 +23,12 @@ func TestPortfolioUsesRecordedDatesAndActualExecutions(t *testing.T) {
 	// prices and principal have changed.
 	e.setNow(time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC))
 	e.quote("1200")
-	if _, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("250000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("250000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := e.svc.PlaceEasy(ctx, e.user.ID, OrderInput{
 		AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", Type: "easy", SellAll: true,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.reopen()
@@ -57,7 +57,7 @@ func TestPortfolioUsesRecordedDatesAndActualExecutions(t *testing.T) {
 func TestPortfolioIsOwnerScopedAndTransfersKeepAggregateFunding(t *testing.T) {
 	e := newEnv(t, rules.Easy, "1000")
 	ctx := context.Background()
-	to, err := e.svc.CreateAccount(ctx, e.user.ID, "another", rules.Easy, money.Must("450000", money.JPY))
+	to, err := e.svc.CreateAccount(ctx, e.user.ID, "another", rules.Easy, money.Must("450000", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestPortfolioIsOwnerScopedAndTransfersKeepAggregateFunding(t *testing.T) {
 	}
 	if _, err := e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{
 		FromAccountID: e.acc.ID, ToAccountID: to.ID, Cash: []storage.TransferCash{{Currency: money.JPY, Amount: "700000"}},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.CapturePortfolioSnapshots(ctx); err != nil {

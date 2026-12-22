@@ -13,14 +13,14 @@ import (
 func TestMarginTransferBasisAfterLateSplitClose(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	dst, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("0", money.JPY))
+	dst, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("0", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pid := audit5Trade(t, e, e.acc.ID, "BUY", "1000", "OPEN", "")
 	e.setNow(e.now.Add(time.Minute))
 	e.quote("1000")
-	if _, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID, Margin: []storage.TransferMargin{{PositionID: pid, Quantity: "500"}}}); err != nil {
+	if _, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID, Margin: []storage.TransferMargin{{PositionID: pid, Quantity: "500"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	ps, _ := e.store.MarginPositions(ctx, dst.ID, false)
@@ -39,25 +39,25 @@ func TestMarginTransferBasisAfterLateSplitClose(t *testing.T) {
 func TestProjectionKeepsDistinctLotsAndCollateralFacts(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	dst, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("0", money.JPY))
+	dst, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("0", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pid := audit5Trade(t, e, e.acc.ID, "BUY", "1000", "OPEN", "")
 	e.setNow(e.now.Add(time.Minute))
 	e.quote("1000")
-	if _, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID, Margin: []storage.TransferMargin{{PositionID: pid, Quantity: "500"}}}); err != nil {
+	if _, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID, Margin: []storage.TransferMargin{{PositionID: pid, Quantity: "500"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	ps, _ := e.store.MarginPositions(ctx, dst.ID, false)
 	e.setNow(e.now.Add(time.Minute))
 	e.quote("1000")
-	if _, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: dst.ID, ToAccountID: e.acc.ID, Margin: []storage.TransferMargin{{PositionID: ps[0].ID, Quantity: "250"}}}); err != nil {
+	if _, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: dst.ID, ToAccountID: e.acc.ID, Margin: []storage.TransferMargin{{PositionID: ps[0].ID, Quantity: "250"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.setNow(e.now.Add(24 * time.Hour))
 	e.quote("500")
-	if _, err = e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("100000", money.JPY)); err != nil {
+	if _, err = e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("100000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	audit5Split(t, e, "audit7-merge1", e.now.Format("2006-01-02"))

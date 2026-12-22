@@ -145,13 +145,13 @@ func TestDifferentialImmediateVsLateSplit(t *testing.T) {
 		if _, _, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{
 			AccountID: accountID, InstrumentID: e.inst.ID, Side: "SELL", Quantity: qty,
 			Product: "CASH", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY",
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	deposit := func(t *testing.T, e *testEnv, accountID, amount string) {
 		t.Helper()
-		if _, err := e.svc.Deposit(context.Background(), e.user.ID, accountID, money.Must(amount, money.JPY)); err != nil {
+		if _, err := e.svc.Deposit(context.Background(), e.user.ID, accountID, money.Must(amount, money.JPY), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -183,7 +183,7 @@ func TestDifferentialImmediateVsLateSplit(t *testing.T) {
 		if _, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{
 			FromAccountID: from, ToAccountID: to,
 			Margin: []storage.TransferMargin{{PositionID: ps[0].ID, Quantity: qty}},
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -222,7 +222,7 @@ func TestDifferentialImmediateVsLateSplit(t *testing.T) {
 				if _, _, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{
 					AccountID: st.a, InstrumentID: e.inst.ID, Side: "BUY", Quantity: "100",
 					Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY",
-				}); err != nil {
+				}, nil); err != nil {
 					t.Fatal(err)
 				}
 				e.setNow(e.now.Add(time.Hour))
@@ -263,7 +263,7 @@ func TestDifferentialImmediateVsLateSplit(t *testing.T) {
 				if _, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{
 					FromAccountID: st.a, ToAccountID: st.b,
 					Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}},
-				}); err != nil {
+				}, nil); err != nil {
 					t.Fatal(err)
 				}
 				closeSpot(t, e, st.b, "100")
@@ -281,7 +281,7 @@ func TestDifferentialImmediateVsLateSplit(t *testing.T) {
 				if _, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{
 					FromAccountID: st.a, ToAccountID: st.b,
 					Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}},
-				}); err != nil {
+				}, nil); err != nil {
 					t.Fatal(err)
 				}
 				tick(e)
@@ -304,7 +304,7 @@ func TestDifferentialImmediateVsLateSplit(t *testing.T) {
 				if _, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{
 					FromAccountID: st.a, ToAccountID: st.b,
 					Cash: []storage.TransferCash{{Currency: money.JPY, Amount: "100000"}},
-				}); err != nil {
+				}, nil); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -336,7 +336,7 @@ func TestDifferentialImmediateVsLateSplit(t *testing.T) {
 				if _, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{
 					FromAccountID: st.a, ToAccountID: st.b,
 					Cash: []storage.TransferCash{{Currency: money.JPY, Amount: "100000"}},
-				}); err != nil {
+				}, nil); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -355,7 +355,7 @@ func TestDifferentialImmediateVsLateSplit(t *testing.T) {
 				if _, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{
 					FromAccountID: st.a, ToAccountID: st.b,
 					Cash: []storage.TransferCash{{Currency: money.JPY, Amount: "100000"}},
-				}); err != nil {
+				}, nil); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -491,7 +491,7 @@ func TestDifferentialImmediateVsLateSplit(t *testing.T) {
 				if _, _, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{
 					AccountID: st.a, InstrumentID: e.inst.ID, Side: "BUY", Quantity: "100",
 					Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY",
-				}); err != nil {
+				}, nil); err != nil {
 					t.Fatal(err)
 				}
 				e.setNow(e.now.Add(time.Hour))

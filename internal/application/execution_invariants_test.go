@@ -12,7 +12,7 @@ import (
 
 func TestShortBracketHasExits(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
-	_, os, fs, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000", TakeProfitPrice: "900", StopLossPrice: "1100"})
+	_, os, fs, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000", TakeProfitPrice: "900", StopLossPrice: "1100"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func TestShortBracketHasExits(t *testing.T) {
 func TestPositionInheritsOrderProfile(t *testing.T) {
 	e := newEnv(t, rules.Full, "1100")
 	ctx := context.Background()
-	_, os, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "LIMIT", LimitPrice: "1000", Quantity: "1000"})
+	_, os, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "LIMIT", LimitPrice: "1000", Quantity: "1000"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestPositionInheritsOrderProfile(t *testing.T) {
 func TestSourceTimeBeforeAcceptanceCannotFill(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	_, os, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", Product: "CASH", Type: "LIMIT", LimitPrice: "900", Quantity: "100"})
+	_, os, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", Product: "CASH", Type: "LIMIT", LimitPrice: "900", Quantity: "100"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestOCOForcedPathRejectsStale(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
 	e.fullBuy("100", "MARKET", "", "", "")
-	_, os, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", Product: "CASH", Effect: "CLOSE", Type: "OCO", LimitPrice: "1100", StopPrice: "900", Quantity: "100"})
+	_, os, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", Product: "CASH", Effect: "CLOSE", Type: "OCO", LimitPrice: "1100", StopPrice: "900", Quantity: "100"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,25 +120,25 @@ func TestPrioritySubscriptionsRotate(t *testing.T) {
 func TestTransferredPartialKeepsSourceBasis(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	_, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"})
+	_, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ps, _ := e.store.MarginPositions(ctx, e.acc.ID, false)
 	p := ps[0]
-	b, err := e.svc.CreateAccount(ctx, e.user.ID, "b", rules.Full, money.Must("0", money.JPY))
+	b, err := e.svc.CreateAccount(ctx, e.user.ID, "b", rules.Full, money.Must("0", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := e.svc.CreateAccount(ctx, e.user.ID, "c", rules.Full, money.Must("0", money.JPY))
+	c, err := e.svc.CreateAccount(ctx, e.user.ID, "c", rules.Full, money.Must("0", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Margin: []storage.TransferMargin{{PositionID: p.ID, Quantity: "1000"}}})
+	_, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Margin: []storage.TransferMargin{{PositionID: p.ID, Quantity: "1000"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: b.ID, ToAccountID: c.ID, Margin: []storage.TransferMargin{{PositionID: p.ID, Quantity: "500"}}})
+	_, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: b.ID, ToAccountID: c.ID, Margin: []storage.TransferMargin{{PositionID: p.ID, Quantity: "500"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

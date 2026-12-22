@@ -112,7 +112,7 @@ func TestFinalizerRollbackRetry(t *testing.T) {
 			path := "/api/v1/accounts/" + auth.Account.ID + "/deposits"
 			input := map[string]string{"currency": "JPY", "amount": "100000"}
 			if stage == "receipt-after-complete-summary" {
-				if _, err := svc.Deposit(context.Background(), auth.User.ID, auth.Account.ID, money.Must("100000", money.JPY)); err == nil {
+				if _, err := svc.Deposit(context.Background(), auth.User.ID, auth.Account.ID, money.Must("100000", money.JPY), nil); err == nil {
 					t.Fatal("expected receipt error actual nil")
 				}
 			} else if code, b := call(t, ts, auth.Token, "POST", path, input, "c19-fail"); code != 500 {

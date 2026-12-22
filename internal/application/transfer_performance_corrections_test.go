@@ -12,14 +12,14 @@ import (
 func TestTransferRestatementDoesNotRepeatOnNextSplit(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	b, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY))
+	b, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := audit5Trade(t, e, e.acc.ID, "BUY", "1000", "OPEN", "")
 	e.setNow(e.now.Add(24 * time.Hour))
 	e.quote("800")
-	_, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Margin: []storage.TransferMargin{{PositionID: p, Quantity: "100"}}})
+	_, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Margin: []storage.TransferMargin{{PositionID: p, Quantity: "100"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,14 +46,14 @@ func TestTransferRestatementDoesNotRepeatOnNextSplit(t *testing.T) {
 func TestTransferRestatementCorrectsReturn(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	b, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY))
+	b, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("1000000", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := audit5Trade(t, e, e.acc.ID, "BUY", "1000", "OPEN", "")
 	e.setNow(e.now.Add(24 * time.Hour))
 	e.quote("800")
-	_, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Margin: []storage.TransferMargin{{PositionID: p, Quantity: "100"}}})
+	_, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Margin: []storage.TransferMargin{{PositionID: p, Quantity: "100"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

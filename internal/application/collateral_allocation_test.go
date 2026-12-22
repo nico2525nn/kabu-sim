@@ -15,7 +15,7 @@ func TestSmallDepositNeverRemovesOtherLotCollateral(t *testing.T) {
 		audit5Trade(t, e, e.acc.ID, "BUY", "1000", "OPEN", "")
 	}
 	e.quote("800")
-	if _, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("2", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("2", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := e.store.DB.Query(`SELECT amount_jpy FROM margin_collateral_events WHERE account_id=?`, e.acc.ID)

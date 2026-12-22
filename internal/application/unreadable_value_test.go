@@ -47,7 +47,7 @@ func TestDamagedStoredValuesAreErrorsNotZero(t *testing.T) {
 			if d, err := e.svc.AccountDetail(ctx, e.user.ID, e.acc.ID); !errors.Is(err, storage.ErrCorrupt) {
 				t.Errorf("detail = %s, %v; want ErrCorrupt", d.TotalAssetsJPY, err)
 			}
-			if _, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("1000", money.JPY)); !errors.Is(err, storage.ErrCorrupt) {
+			if _, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("1000", money.JPY), nil); !errors.Is(err, storage.ErrCorrupt) {
 				t.Errorf("deposit error = %v; want ErrCorrupt", err)
 			}
 		})
@@ -68,7 +68,7 @@ func TestUnreadableOrderNumbersRefuseTheOrder(t *testing.T) {
 	} {
 		in := base
 		set(&in)
-		if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, in); appCode(err) != "VALIDATION" {
+		if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, in, nil); appCode(err) != "VALIDATION" {
 			t.Errorf("%s: error = %v; want VALIDATION", name, err)
 		}
 	}
@@ -86,7 +86,7 @@ func TestDepositWithoutFXLeavesTheReturnChainAlone(t *testing.T) {
 	if err := e.store.SetFX(ctx, money.Must("150", money.JPY).Amount, e.now.Format(time.RFC3339), "test"); err != nil {
 		t.Fatal(err)
 	}
-	acc, err := e.svc.CreateAccount(ctx, e.user.ID, "usd", rules.Full, money.Must("10000", money.USD))
+	acc, err := e.svc.CreateAccount(ctx, e.user.ID, "usd", rules.Full, money.Must("10000", money.USD), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestDepositWithoutFXLeavesTheReturnChainAlone(t *testing.T) {
 	if eq, err := e.store.Equity(ctx, acc.ID); err != nil || eq.Known {
 		t.Fatalf("equity = %+v, %v; must be marked unknown", eq, err)
 	}
-	if _, err := e.svc.Deposit(ctx, e.user.ID, acc.ID, money.Must("300000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(ctx, e.user.ID, acc.ID, money.Must("300000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.store.SetFX(ctx, money.Must("150", money.JPY).Amount, e.now.Format(time.RFC3339), "test"); err != nil {

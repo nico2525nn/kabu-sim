@@ -34,13 +34,13 @@ func TestSourceTWRLaterFlowsExact(t *testing.T) {
 			d0.TotalAssetsJPY, d0.FundingJPY, d0.InvestmentPNLJPY, d0.ReturnPercent)
 	}
 
-	if _, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("100000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("100000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{
 		AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", Quantity: "100",
 		Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY",
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.setNow(e.now.Add(time.Hour))
@@ -84,13 +84,13 @@ func TestLateCorrectionAfterLaterFlowsUsesHistoricalBoundaries(t *testing.T) {
 	e.setNow(e.now.Add(24 * time.Hour))
 	e.quote("800")
 	audit10Move(t, e, b, p)
-	if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{
 		AccountID: b.ID, InstrumentID: e.inst.ID, Side: "BUY", Quantity: "100",
 		Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY",
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.setNow(e.now.Add(time.Hour))
@@ -209,13 +209,13 @@ func TestTwoOriginsLaterFlowsExact(t *testing.T) {
 			src.TotalAssetsJPY, src.FundingJPY, src.InvestmentPNLJPY, srcRet)
 	}
 
-	if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{
 		AccountID: b.ID, InstrumentID: e.inst.ID, Side: "BUY", Quantity: "100",
 		Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY",
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.setNow(e.now.Add(time.Hour))
@@ -251,13 +251,13 @@ func TestTwoOriginsLateCorrectionAfterLaterFlows(t *testing.T) {
 	e.setNow(e.now.Add(24 * time.Hour))
 	e.quote("800")
 	audit10Move(t, e, b, p1, p2)
-	if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{
 		AccountID: b.ID, InstrumentID: e.inst.ID, Side: "BUY", Quantity: "100",
 		Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY",
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.setNow(e.now.Add(time.Hour))

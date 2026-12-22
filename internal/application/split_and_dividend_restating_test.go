@@ -16,7 +16,7 @@ import (
 func TestLateSplitAfterMarginPartialClose(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	_, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", Quantity: "200", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+	_, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", Quantity: "200", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestLateSplitAfterMarginPartialClose(t *testing.T) {
 	e.setNow(e.now.Add(24 * time.Hour))
 	e.quote("500")
 	ex := e.now.In(time.FixedZone("JST", 9*3600)).Format("2006-01-02")
-	_, _, _, err = e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", Quantity: "100", Product: "MARGIN", Effect: "CLOSE", MarginPositionID: id, Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+	_, _, _, err = e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", Quantity: "100", Product: "MARGIN", Effect: "CLOSE", MarginPositionID: id, Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,18 +52,18 @@ func TestLateSplitPreservesTransferredSinceBasis(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
 	e.fullBuy("400", "MARKET", "", "", "")
-	dst, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("0", money.JPY))
+	dst, err := e.svc.CreateAccount(ctx, e.user.ID, "B", rules.Full, money.Must("0", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID, Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "200"}}})
+	_, err = e.svc.Transfer(ctx, e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: dst.ID, Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "200"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.setNow(e.now.Add(24 * time.Hour))
 	e.quote("500")
 	ex := e.now.In(time.FixedZone("JST", 9*3600)).Format("2006-01-02")
-	_, _, _, err = e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: dst.ID, InstrumentID: e.inst.ID, Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+	_, _, _, err = e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: dst.ID, InstrumentID: e.inst.ID, Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

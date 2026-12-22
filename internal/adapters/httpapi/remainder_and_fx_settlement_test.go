@@ -62,7 +62,7 @@ func newUSRemainderFixture(t *testing.T) (*remainderCommitFixture, application.A
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, err = svc.PlaceEasy(ctx, res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "US:AAPL", Side: "BUY", AmountJPY: "10000", Type: "easy"})
+	_, _, _, err = svc.PlaceEasy(ctx, res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "US:AAPL", Side: "BUY", AmountJPY: "10000", Type: "easy"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

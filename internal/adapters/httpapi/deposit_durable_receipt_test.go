@@ -119,7 +119,7 @@ func TestAllAccountFlowBoundary(t *testing.T) {
 					}
 				}
 				quote(entry)
-				b, err := svc.CreateAccount(ctx, auth.User.ID, "recipient", rules.Full, money.Must("1000000", money.JPY))
+				b, err := svc.CreateAccount(ctx, auth.User.ID, "recipient", rules.Full, money.Must("1000000", money.JPY), nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -295,7 +295,7 @@ func TestOwnershipAndFailedDepositAtomicity(t *testing.T) {
 }
 
 // Deterministic crash-boundary simulation: execute exactly the committed
-// storage prefix called by DepositWithKey, stop before finishDeposit, reopen,
+// storage prefix called by Deposit, stop before finishDeposit, reopen,
 // and retry through HTTP. This is not a timing-dependent SIGKILL test.
 func TestDepositInterruptedAfterDurableCommit(t *testing.T) {
 	var control string

@@ -31,7 +31,7 @@ func TestRemainderPreviewNetMatchesCashAtUnchangedMarket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := svc.PlaceEasy(ctx, res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "US:AAPL", Side: "BUY", AmountJPY: "1785", Type: "easy"}); err != nil {
+	if _, _, _, err := svc.PlaceEasy(ctx, res.User.ID, application.OrderInput{AccountID: res.Account.ID, InstrumentID: "US:AAPL", Side: "BUY", AmountJPY: "1785", Type: "easy"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	f := remainderCommitFixture{store: st, svc: svc, ts: ts, token: res.Token, accountID: res.Account.ID, path: "/api/v1/accounts/" + res.Account.ID + "/holdings/US:AAPL/sell-remainder"}

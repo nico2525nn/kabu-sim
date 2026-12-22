@@ -91,7 +91,7 @@ func (e *testEnv) quote(price string) {
 func (e *testEnv) easyBuy(amount string) storage.Fill {
 	e.t.Helper()
 	_, _, f, err := e.svc.PlaceEasy(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", AmountJPY: amount, Type: "easy"})
+		Side: "BUY", AmountJPY: amount, Type: "easy"}, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func (e *testEnv) fullBuy(qty string, typ string, limit, tp, sl string) []storag
 	e.t.Helper()
 	_, orders, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
 		Side: "BUY", Quantity: qty, Product: "CASH", Effect: "OPEN", Type: typ, LimitPrice: limit, TakeProfitPrice: tp,
-		StopLossPrice: sl, TIF: "DAY", SettlementCurrency: "JPY"})
+		StopLossPrice: sl, TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestEasyBuySellDepositAndPerformance(t *testing.T) {
 	if len(detail.Holdings) != 1 || detail.Holdings[0].QuantityS != "29.550827" {
 		t.Fatalf("holdings: %+v", detail.Holdings)
 	}
-	if _, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("500000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("500000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	detail, _ = e.svc.AccountDetail(context.Background(), e.user.ID, e.acc.ID)
@@ -136,7 +136,7 @@ func TestEasyBuySellDepositAndPerformance(t *testing.T) {
 		t.Fatalf("funding must not create return: %v", detail.ReturnPercent)
 	}
 	_, _, _, err = e.svc.PlaceEasy(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", SellAll: true, Type: "easy"})
+		Side: "SELL", SellAll: true, Type: "easy"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestBracketTakeProfitCancelsStop(t *testing.T) {
 func TestModeChangeKeepsMarginAndAllowsCloseOnly(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	_, orders, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Quantity: "100", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+		Side: "BUY", Quantity: "100", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil || len(orders) != 1 {
 		t.Fatalf("margin open: %v %+v", err, orders)
 	}
@@ -248,12 +248,12 @@ func TestModeChangeKeepsMarginAndAllowsCloseOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, _, err = e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Quantity: "100", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+		Side: "BUY", Quantity: "100", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err == nil {
 		t.Fatal("new margin open must be blocked in easy")
 	}
 	_, closes, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Quantity: "100", Product: "MARGIN", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+		Side: "SELL", Quantity: "100", Product: "MARGIN", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil || len(closes) != 1 {
 		t.Fatalf("margin close in easy: %v %+v", err, closes)
 	}
@@ -268,16 +268,16 @@ func TestTransferMovesCostOrdersAndSinceTransfer(t *testing.T) {
 	e.fullBuy("100", "MARKET", "", "", "")
 	// An open sell order and its reservation must travel with the asset.
 	_, sellOrders, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "LIMIT", LimitPrice: "1200", TIF: "DAY", SettlementCurrency: "JPY"})
+		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "LIMIT", LimitPrice: "1200", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil || len(sellOrders) != 1 {
 		t.Fatalf("sell order: %v %+v", err, sellOrders)
 	}
-	acc2, err := e.svc.CreateAccount(context.Background(), e.user.ID, "second", rules.Full, money.Must("0", money.JPY))
+	acc2, err := e.svc.CreateAccount(context.Background(), e.user.ID, "second", rules.Full, money.Must("0", money.JPY), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	res, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: acc2.ID,
-		Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}})
+		Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,16 +329,16 @@ func TestTransferPartialWithOpenOrderIsRejected(t *testing.T) {
 	e.now = time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC) // Monday 10:00 ET
 	e.quoteAt(us.ID, "100")
 	if _, orders, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: us.ID,
-		Side: "BUY", Quantity: "10", Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil || len(orders) != 1 {
+		Side: "BUY", Quantity: "10", Product: "CASH", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil || len(orders) != 1 {
 		t.Fatalf("US buy: %v %+v", err, orders)
 	}
 	if _, _, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: us.ID,
-		Side: "SELL", Quantity: "5", Product: "CASH", Effect: "CLOSE", Type: "LIMIT", LimitPrice: "120", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil {
+		Side: "SELL", Quantity: "5", Product: "CASH", Effect: "CLOSE", Type: "LIMIT", LimitPrice: "120", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	acc2, _ := e.svc.CreateAccount(context.Background(), e.user.ID, "second", rules.Full, money.Must("0", money.JPY))
+	acc2, _ := e.svc.CreateAccount(context.Background(), e.user.ID, "second", rules.Full, money.Must("0", money.JPY), nil)
 	_, err = e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: acc2.ID,
-		Spot: []storage.TransferSpot{{InstrumentID: us.ID, Quantity: "3"}}})
+		Spot: []storage.TransferSpot{{InstrumentID: us.ID, Quantity: "3"}}}, nil)
 	if err == nil {
 		t.Fatal("partial transfer with an open sell order must be rejected")
 	}
@@ -347,7 +347,7 @@ func TestTransferPartialWithOpenOrderIsRejected(t *testing.T) {
 func TestMarginCallDeadlineAndNegativeEquity(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	_, orders, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Quantity: "5000", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+		Side: "BUY", Quantity: "5000", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil || len(orders) != 1 {
 		t.Fatalf("margin open: %v %+v", err, orders)
 	}
@@ -384,7 +384,7 @@ func TestMarginCallDeadlineAndNegativeEquity(t *testing.T) {
 		t.Fatalf("positions should be closed: %+v", positions)
 	}
 	// A deposit replenishes the negative balance without erasing it.
-	if _, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("5000000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("5000000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	state, _ = e.store.MarginState(context.Background(), e.acc.ID)
@@ -403,7 +403,7 @@ func TestOwnerIsolation(t *testing.T) {
 		t.Fatal("other user must not read the account")
 	}
 	if _, _, _, err := e.svc.PlaceEasy(context.Background(), other.User.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", AmountJPY: "1000", Type: "easy"}); err == nil {
+		Side: "BUY", AmountJPY: "1000", Type: "easy"}, nil); err == nil {
 		t.Fatal("other user must not place an order")
 	}
 }
@@ -424,7 +424,7 @@ func TestStandaloneOCOAndAmbiguityPolicy(t *testing.T) {
 	// OCO sell: take-profit limit above, stop below. One reservation only.
 	_, orders, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
 		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "OCO", LimitPrice: "1100", StopPrice: "900",
-		TIF: "DAY", SettlementCurrency: "JPY"})
+		TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil || len(orders) != 2 {
 		t.Fatalf("oco: %v %+v", err, orders)
 	}
@@ -463,7 +463,7 @@ func TestOCOBothLegsInIntervalFallsBackToStop(t *testing.T) {
 	e.fullBuy("100", "MARKET", "", "", "")
 	_, orders, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
 		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "OCO", LimitPrice: "1100", StopPrice: "900",
-		TIF: "DAY", SettlementCurrency: "JPY"})
+		TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil || len(orders) != 2 {
 		t.Fatalf("oco: %v %+v", err, orders)
 	}
@@ -506,7 +506,7 @@ func TestUSEasyJPYSettlementAndSpread(t *testing.T) {
 	}
 	e.quoteAt(us.ID, "100")
 	view, order, fill, err := e.svc.PlaceEasy(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: us.ID,
-		Side: "BUY", AmountJPY: "10000", Type: "easy"})
+		Side: "BUY", AmountJPY: "10000", Type: "easy"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +529,7 @@ func TestUSEasyJPYSettlementAndSpread(t *testing.T) {
 	// Sell all and verify the sell-side spread and removal.
 	e.quoteAt(us.ID, "110")
 	_, _, sellFill, err := e.svc.PlaceEasy(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: us.ID,
-		Side: "SELL", SellAll: true, Type: "easy"})
+		Side: "SELL", SellAll: true, Type: "easy"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,7 +560,7 @@ func TestSellRemainderAfterModeChange(t *testing.T) {
 	if _, err := e.svc.ChangeMode(context.Background(), e.user.ID, e.acc.ID, rules.Full); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := e.svc.SellRemainder(context.Background(), e.user.ID, e.acc.ID, e.inst.ID, "端株整理")
+	_, _, err := e.svc.SellRemainder(context.Background(), e.user.ID, e.acc.ID, e.inst.ID, "端株整理", "", "", 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +572,7 @@ func TestSellRemainderAfterModeChange(t *testing.T) {
 
 func TestUSDInitialFundingIsFixedAtDepositFX(t *testing.T) {
 	e := newEnv(t, rules.Easy, "1000")
-	acc, err := e.svc.CreateAccount(context.Background(), e.user.ID, "usd", rules.Easy, money.Must("10000", money.USD))
+	acc, err := e.svc.CreateAccount(context.Background(), e.user.ID, "usd", rules.Easy, money.Must("10000", money.USD), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,7 +601,7 @@ func TestConcurrentDepositsDoNotLoseUpdates(t *testing.T) {
 	done := make(chan error, n)
 	for i := 0; i < n; i++ {
 		go func() {
-			_, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("1000", money.JPY))
+			_, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("1000", money.JPY), nil)
 			done <- err
 		}()
 	}
@@ -621,10 +621,10 @@ func TestConcurrentDepositsDoNotLoseUpdates(t *testing.T) {
 
 func TestTransferRollsBackOnInvalidAsset(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
-	acc2, _ := e.svc.CreateAccount(context.Background(), e.user.ID, "second", rules.Full, money.Must("0", money.JPY))
+	acc2, _ := e.svc.CreateAccount(context.Background(), e.user.ID, "second", rules.Full, money.Must("0", money.JPY), nil)
 	_, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: acc2.ID,
 		Cash: []storage.TransferCash{{Currency: money.JPY, Amount: "100000"}},
-		Spot: []storage.TransferSpot{{InstrumentID: "JP:NOPE", Quantity: "1"}}})
+		Spot: []storage.TransferSpot{{InstrumentID: "JP:NOPE", Quantity: "1"}}}, nil)
 	if err == nil {
 		t.Fatal("expected invalid asset error")
 	}
@@ -641,7 +641,7 @@ func TestTransferRollsBackOnInvalidAsset(t *testing.T) {
 func TestMarginTransferPreservesPositionOrderAndCallDeadline(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	_, _, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Quantity: "5000", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+		Side: "BUY", Quantity: "5000", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,16 +657,16 @@ func TestMarginTransferPreservesPositionOrderAndCallDeadline(t *testing.T) {
 	}
 	// A close order and its reservation must travel with the position.
 	if _, _, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Quantity: "1000", Product: "MARGIN", Effect: "CLOSE", Type: "LIMIT", LimitPrice: "900", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil {
+		Side: "SELL", Quantity: "1000", Product: "MARGIN", Effect: "CLOSE", Type: "LIMIT", LimitPrice: "900", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	positions, _ := e.store.MarginPositions(context.Background(), e.acc.ID, false)
 	if len(positions) != 1 {
 		t.Fatalf("positions: %+v", positions)
 	}
-	acc2, _ := e.svc.CreateAccount(context.Background(), e.user.ID, "margin-dest", rules.Full, money.Must("0", money.JPY))
+	acc2, _ := e.svc.CreateAccount(context.Background(), e.user.ID, "margin-dest", rules.Full, money.Must("0", money.JPY), nil)
 	_, err = e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: acc2.ID,
-		Margin: []storage.TransferMargin{{PositionID: positions[0].ID, Quantity: "5000"}}})
+		Margin: []storage.TransferMargin{{PositionID: positions[0].ID, Quantity: "5000"}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -699,7 +699,7 @@ func TestOCOFinerDataCanEstablishTakeProfitFirst(t *testing.T) {
 	e.fullBuy("100", "MARKET", "", "", "")
 	_, orders, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
 		Side: "SELL", Quantity: "100", Product: "CASH", Effect: "CLOSE", Type: "OCO", LimitPrice: "1100", StopPrice: "900",
-		TIF: "DAY", SettlementCurrency: "JPY"})
+		TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil || len(orders) != 2 {
 		t.Fatalf("oco: %v %+v", err, orders)
 	}
@@ -747,7 +747,7 @@ func TestOCOFinerDataCanEstablishTakeProfitFirst(t *testing.T) {
 func TestShortOpenAndCoverInEasyMode(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	_, orders, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "SELL", Quantity: "5000", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"})
+		Side: "SELL", Quantity: "5000", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil)
 	if err != nil || len(orders) != 1 {
 		t.Fatalf("short open: %v %+v", err, orders)
 	}
@@ -761,7 +761,7 @@ func TestShortOpenAndCoverInEasyMode(t *testing.T) {
 	e.now = e.now.Add(time.Minute)
 	e.quoteAt(e.inst.ID, "2000")
 	if _, _, _, err := e.svc.PlaceFull(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Quantity: "5000", Product: "MARGIN", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}); err != nil {
+		Side: "BUY", Quantity: "5000", Product: "MARGIN", Effect: "CLOSE", Type: "MARKET", TIF: "DAY", SettlementCurrency: "JPY"}, nil); err != nil {
 		t.Fatalf("short cover in easy: %v", err)
 	}
 	pos, _ = e.store.MarginPositions(context.Background(), e.acc.ID, false)
@@ -786,7 +786,7 @@ func TestConcurrentAdmissionCannotOverspendReservations(t *testing.T) {
 	}
 	ch := make(chan result, 2)
 	for i := 0; i < 2; i++ {
-		go func() { _, os, _, err := e.svc.PlaceFull(ctx, e.user.ID, input); ch <- result{os, err} }()
+		go func() { _, os, _, err := e.svc.PlaceFull(ctx, e.user.ID, input, nil); ch <- result{os, err} }()
 	}
 	ok, failed := 0, 0
 	for i := 0; i < 2; i++ {
@@ -811,10 +811,10 @@ func TestEasyUSDSellKeepsUSDProceeds(t *testing.T) {
 	us, _ := e.store.UpsertInstrument(context.Background(), storage.Instrument{ID: "US:AAPL", Market: rules.US, Exchange: "NMS",
 		LocalSymbol: "AAPL", ProviderSymbol: "AAPL", Name: "Apple", Currency: money.USD, QuoteType: "EQUITY", LotSize: decimal.NewFromInt(1), Active: true})
 	e.quoteAt(us.ID, "100")
-	if _, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("1000", money.USD)); err != nil {
+	if _, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("1000", money.USD), nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := e.svc.PlaceEasy(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: us.ID, Side: "BUY", AmountJPY: "10000", SettlementCurrency: "USD", Type: "easy"}); err != nil {
+	if _, _, _, err := e.svc.PlaceEasy(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: us.ID, Side: "BUY", AmountJPY: "10000", SettlementCurrency: "USD", Type: "easy"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := e.store.CashBalances(context.Background(), e.acc.ID)
@@ -827,7 +827,7 @@ func TestEasyUSDSellKeepsUSDProceeds(t *testing.T) {
 	if !usdBefore.LessThan(decimal.NewFromInt(1000)) {
 		t.Fatalf("USD buy did not debit USD: %+v", before)
 	}
-	_, _, f, err := e.svc.PlaceEasy(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: us.ID, Side: "SELL", SellAll: true, SettlementCurrency: "USD", Type: "easy"})
+	_, _, f, err := e.svc.PlaceEasy(context.Background(), e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: us.ID, Side: "SELL", SellAll: true, SettlementCurrency: "USD", Type: "easy"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -849,7 +849,7 @@ func TestEasyUSDSellKeepsUSDProceeds(t *testing.T) {
 func TestBorrowAccrualDailyEqualsMultiDayAndSameDayIdempotent(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}); err != nil {
+	if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", Product: "MARGIN", Effect: "OPEN", Type: "MARKET", Quantity: "1000"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.store.AccrueMarginPositions(ctx, e.acc.ID, e.now.Add(24*time.Hour)); err != nil {
@@ -881,7 +881,7 @@ func TestStreamWorkerDrivesFillAndSSE(t *testing.T) {
 	defer cancel()
 	// A limit order remains active and becomes the stream subscription.
 	_, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID,
-		Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: "900", Quantity: "100", TIF: "GTC", SettlementCurrency: "JPY"})
+		Side: "BUY", Product: "CASH", Effect: "OPEN", Type: "LIMIT", LimitPrice: "900", Quantity: "100", TIF: "GTC", SettlementCurrency: "JPY"}, nil)
 	if err != nil || len(orders) != 1 {
 		t.Fatalf("order: %v %+v", err, orders)
 	}
@@ -937,7 +937,7 @@ func TestSellRemainderEstimateMatchesSubmission(t *testing.T) {
 	if est.Quantity != "0.01" || !est.CanSubmit || est.ExpectedVersion < 1 || est.PriceTime == "" {
 		t.Fatalf("remainder estimate %+v", est)
 	}
-	o, f, err := e.svc.SellRemainder(context.Background(), e.user.ID, e.acc.ID, e.inst.ID, "")
+	o, f, err := e.svc.SellRemainder(context.Background(), e.user.ID, e.acc.ID, e.inst.ID, "", "", "", 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

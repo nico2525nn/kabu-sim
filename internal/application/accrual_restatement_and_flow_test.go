@@ -101,7 +101,7 @@ func TestUntouchedLotsAtTransferBoundary(t *testing.T) {
 					FromAccountID: e.acc.ID, ToAccountID: b.ID,
 					Cash:   []storage.TransferCash{{Currency: money.JPY, Amount: "1300000"}},
 					Margin: []storage.TransferMargin{{PositionID: selected, Quantity: "1000"}},
-				})
+				}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

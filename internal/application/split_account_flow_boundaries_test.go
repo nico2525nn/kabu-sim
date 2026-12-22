@@ -35,7 +35,7 @@ func TestLateSplitCloseThenDeposit(t *testing.T) {
 			audit5Trade(t, e, e.acc.ID, "SELL", qty, "CLOSE", p)
 			e.setNow(e.now.Add(time.Minute))
 			e.quote("800")
-			if _, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("100000", money.JPY)); err != nil {
+			if _, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("100000", money.JPY), nil); err != nil {
 				t.Fatal(err)
 			}
 			audit5Split(t, e, "audit11-close-deposit", ex)
@@ -60,12 +60,12 @@ func TestSpotLateSplitFlowBoundaries(t *testing.T) {
 			e.quote("800")
 			ex := e.now.Format("2006-01-02")
 			if kind == "deposit" {
-				if _, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("100000", money.JPY)); err != nil {
+				if _, err := e.svc.Deposit(context.Background(), e.user.ID, e.acc.ID, money.Must("100000", money.JPY), nil); err != nil {
 					t.Fatal(err)
 				}
 			} else {
 				b := audit10B(t, e)
-				_, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}})
+				_, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: e.acc.ID, ToAccountID: b.ID, Spot: []storage.TransferSpot{{InstrumentID: e.inst.ID, Quantity: "100"}}}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -99,7 +99,7 @@ func TestRecipientCloseDepositBeforeLateSplit(t *testing.T) {
 	audit5Trade(t, e, b.ID, "SELL", "100", "CLOSE", ps[0].ID)
 	e.setNow(e.now.Add(time.Minute))
 	e.quote("800")
-	if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY)); err != nil {
+	if _, err := e.svc.Deposit(ctx, e.user.ID, b.ID, money.Must("100000", money.JPY), nil); err != nil {
 		t.Fatal(err)
 	}
 	audit5Split(t, e, "audit11-recipient-close", ex)

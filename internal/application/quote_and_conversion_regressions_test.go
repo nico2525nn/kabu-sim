@@ -27,7 +27,7 @@ func TestPreMarketTickCannotFillAtRegularOpen(t *testing.T) {
 	if err := e.store.UpsertQuote(ctx, q, "{}"); err != nil {
 		t.Fatal(err)
 	}
-	_, orders, fills, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: us.ID, Side: "BUY", Product: "CASH", Type: "MARKET", Quantity: "1"})
+	_, orders, fills, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: us.ID, Side: "BUY", Product: "CASH", Type: "MARKET", Quantity: "1"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestStaleObservationCannotImproveOCOStop(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
 	e.fullBuy("100", "MARKET", "", "", "")
-	_, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", Product: "CASH", Effect: "CLOSE", Type: "OCO", LimitPrice: "1100", StopPrice: "900", Quantity: "100"})
+	_, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", Product: "CASH", Effect: "CLOSE", Type: "OCO", LimitPrice: "1100", StopPrice: "900", Quantity: "100"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestFutureStreamDoesNotMakeEasyTrade(t *testing.T) {
 	future := e.now.Add(24 * time.Hour)
 	f := marketprovider.StreamFrame{Type: "quote", Symbol: e.inst.ProviderSymbol, ReceivedAt: e.now.Format(time.RFC3339Nano), Data: map[string]any{"price": float64(9999), "time": future.UnixMilli(), "currency": "JPY"}}
 	_ = e.svc.applyStreamFrame(ctx, f)
-	_, _, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", AmountJPY: "10000", Type: "easy"})
+	_, _, fill, err := e.svc.PlaceEasy(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "BUY", AmountJPY: "10000", Type: "easy"}, nil)
 	if err != nil || !fill.Price.Equal(decimal.NewFromInt(1000)) {
 		t.Fatalf("fill price=%s time=%s err=%v", fill.Price, fill.MarketTime, err)
 	}
@@ -122,10 +122,10 @@ func TestRefreshDoesNotPretendMissingProviderResult(t *testing.T) {
 func TestConvertCannotDebitWhenNothingIsReceived(t *testing.T) {
 	e := newEnv(t, rules.Full, "1000")
 	ctx := context.Background()
-	if _, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("1", money.USD)); err != nil {
+	if _, err := e.svc.Deposit(ctx, e.user.ID, e.acc.ID, money.Must("1", money.USD), nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.Convert(ctx, e.user.ID, e.acc.ID, money.USD, money.JPY, decimal.RequireFromString("0.0001")); err == nil {
+	if _, err := e.svc.Convert(ctx, e.user.ID, e.acc.ID, money.USD, money.JPY, decimal.RequireFromString("0.0001"), nil); err == nil {
 		t.Fatal("conversion must reject a zero payout")
 	}
 	balance, err := e.store.AvailableCash(ctx, e.acc.ID, money.USD)
@@ -150,7 +150,7 @@ func TestLegacyFutureQuoteCannotPriceRemainder(t *testing.T) {
 	if _, err := e.svc.EstimateSellRemainder(ctx, e.user.ID, e.acc.ID, e.inst.ID); err == nil {
 		t.Fatal("estimated a remainder using a quote dated tomorrow")
 	}
-	if _, _, err := e.svc.SellRemainderCommand(ctx, e.user.ID, e.acc.ID, e.inst.ID, "", preview.Quantity, preview.Price, preview.ExpectedVersion); err == nil {
+	if _, _, err := e.svc.SellRemainder(ctx, e.user.ID, e.acc.ID, e.inst.ID, "", preview.Quantity, preview.Price, preview.ExpectedVersion, nil); err == nil {
 		t.Fatal("settled a remainder using a quote dated tomorrow")
 	}
 	e.quote("3100")
@@ -171,7 +171,7 @@ func TestOCOEstimateAndPlacementValidateTheSameExitPrices(t *testing.T) {
 		if preview, err := e.svc.EstimateOrder(ctx, e.user.ID, command); err == nil && preview.CanSubmit {
 			t.Fatalf("estimate accepted invalid OCO limit %s", invalid)
 		}
-		if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, command); err == nil {
+		if _, _, _, err := e.svc.PlaceFull(ctx, e.user.ID, command, nil); err == nil {
 			t.Fatalf("placement accepted invalid OCO limit %s", invalid)
 		}
 	}
@@ -179,7 +179,7 @@ func TestOCOEstimateAndPlacementValidateTheSameExitPrices(t *testing.T) {
 	if preview, err := e.svc.EstimateOrder(ctx, e.user.ID, command); err != nil || !preview.CanSubmit {
 		t.Fatalf("valid estimate rejected: reasons=%v err=%v", preview.Reasons, err)
 	}
-	if _, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, command); err != nil || len(orders) != 2 {
+	if _, orders, _, err := e.svc.PlaceFull(ctx, e.user.ID, command, nil); err != nil || len(orders) != 2 {
 		t.Fatalf("valid placement: orders=%d err=%v", len(orders), err)
 	}
 }

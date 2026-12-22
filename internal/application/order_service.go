@@ -176,22 +176,16 @@ func (s *Service) estimateView(ec estimateContext, in OrderInput) OrderEstimate 
 	return view
 }
 
-type IdemMeta = storage.IdemCommand
-
 // PlaceEasy executes an immediate amount-based cash order. It is deliberately
 // separate from full orders: no limit/stop semantics, no margin opening.
-func (s *Service) PlaceEasy(ctx context.Context, userID string, in OrderInput) (OrderEstimate, storage.Order, storage.Fill, error) {
-	return s.PlaceEasyWithKey(ctx, userID, in, nil)
-}
-
-func (s *Service) PlaceEasyWithKey(ctx context.Context, userID string, in OrderInput, meta *IdemMeta) (OrderEstimate, storage.Order, storage.Fill, error) {
+func (s *Service) PlaceEasy(ctx context.Context, userID string, in OrderInput, cmd *storage.IdemCommand) (OrderEstimate, storage.Order, storage.Fill, error) {
 	type receipt struct {
 		Estimate OrderEstimate `json:"estimate"`
 		Fill     storage.Fill  `json:"fill"`
 		Order    storage.Order `json:"order"`
 	}
 	var saved receipt
-	if done, err := s.Store.Replay(ctx, userID, meta, &saved); err != nil || done {
+	if done, err := s.Store.Replay(ctx, userID, cmd, &saved); err != nil || done {
 		return saved.Estimate, saved.Order, saved.Fill, err
 	}
 	in.Type = "easy"
@@ -226,7 +220,7 @@ func (s *Service) PlaceEasyWithKey(ctx context.Context, userID string, in OrderI
 	var fill storage.Fill
 	replayed := false
 	err = s.Store.Tx(ctx, func(tx *sql.Tx) error {
-		if replayed, err = s.Store.ReplayTx(ctx, tx, userID, meta, &saved); err != nil || replayed {
+		if replayed, err = s.Store.ReplayTx(ctx, tx, userID, cmd, &saved); err != nil || replayed {
 			return err
 		}
 		// Re-read account mode and exact balances after the price was frozen.
@@ -269,7 +263,7 @@ func (s *Service) PlaceEasyWithKey(ctx context.Context, userID string, in OrderI
 			return err
 		}
 		fill = f
-		return s.Store.SaveReceiptTx(ctx, tx, userID, meta, 201, receipt{Estimate: s.estimateView(ec, in), Order: order, Fill: fill})
+		return s.Store.SaveReceiptTx(ctx, tx, userID, cmd, 201, receipt{Estimate: s.estimateView(ec, in), Order: order, Fill: fill})
 	})
 	if err != nil {
 		return s.estimateView(ec, in), storage.Order{}, storage.Fill{}, err

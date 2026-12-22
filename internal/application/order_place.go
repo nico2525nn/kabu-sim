@@ -13,11 +13,7 @@ import (
 	"kabu-sim/internal/domain/trading"
 )
 
-func (s *Service) PlaceFull(ctx context.Context, userID string, in OrderInput) (OrderEstimate, []storage.Order, []storage.Fill, error) {
-	return s.PlaceFullWithKey(ctx, userID, in, nil)
-}
-
-func (s *Service) PlaceFullWithKey(ctx context.Context, userID string, in OrderInput, meta *IdemMeta) (OrderEstimate, []storage.Order, []storage.Fill, error) {
+func (s *Service) PlaceFull(ctx context.Context, userID string, in OrderInput, cmd *storage.IdemCommand) (OrderEstimate, []storage.Order, []storage.Fill, error) {
 	// Fields in the order of the handler's response: a repeat gets the same bytes.
 	type receipt struct {
 		Estimate OrderEstimate   `json:"estimate"`
@@ -67,7 +63,7 @@ func (s *Service) PlaceFullWithKey(ctx context.Context, userID string, in OrderI
 	}
 	err = s.Store.Tx(ctx, func(tx *sql.Tx) error {
 		var saved receipt
-		if done, err := s.Store.ReplayTx(ctx, tx, userID, meta, &saved); err != nil || done {
+		if done, err := s.Store.ReplayTx(ctx, tx, userID, cmd, &saved); err != nil || done {
 			view, orders, fills = saved.Estimate, saved.Orders, saved.Fills
 			return err
 		}
@@ -80,7 +76,7 @@ func (s *Service) PlaceFullWithKey(ctx context.Context, userID string, in OrderI
 				orders[i] = fresh
 			}
 			view = s.estimateView(ec, in)
-			return s.Store.SaveReceiptTx(ctx, tx, userID, meta, 201, receipt{Estimate: view, Orders: orders, Fills: fills})
+			return s.Store.SaveReceiptTx(ctx, tx, userID, cmd, 201, receipt{Estimate: view, Orders: orders, Fills: fills})
 		}
 		acc, err := s.Store.AccountOwnedTx(ctx, tx, userID, ec.account.ID)
 		if err != nil {

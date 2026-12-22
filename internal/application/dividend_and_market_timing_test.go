@@ -55,7 +55,7 @@ func TestSoldAfterExDateStillReceivesDividend(t *testing.T) {
 	ctx := context.Background()
 	e.now = time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
 	e.quote("1000")
-	_, _, _, err := e.svc.PlaceEasy(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", SellAll: true, Type: "easy"})
+	_, _, _, err := e.svc.PlaceEasy(ctx, e.user.ID, OrderInput{AccountID: e.acc.ID, InstrumentID: e.inst.ID, Side: "SELL", SellAll: true, Type: "easy"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

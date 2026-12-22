@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { accounts as accountsApi, alerts as alertsApi, journal as journalApi, market as marketApi, newIdempotencyKey } from '../api'
+import { AlertSubmission } from '../alertSubmission'
+import { accounts as accountsApi, alerts as alertsApi, journal as journalApi, market as marketApi } from '../api'
 import { changeClass, exchangeLabel, formatMoney, formatNumber, formatPercent, formatPrice, formatQuantity, formatTime, marketStateLabel, mergeStreamQuote, priceBasisLabel } from '../format'
 import { useApp } from '../state'
 import type { Alert, CompanyResult, EventsResult, Instrument, JournalNote, Quote } from '../types'
@@ -124,38 +125,16 @@ function InstrumentDetails({ instrumentId }: { instrumentId: string }) {
     finally { setWatchBusy(false) }
   }
 
-  const alertAttempt = useRef<{ content: string; key: string } | null>(null)
+  const [alertSubmission] = useState(() => new AlertSubmission(alertsApi))
   const createAlert = async () => {
     if (!(Number(alertPrice) > 0) || alertBusy) return
     setAlertBusy(true); setAlertError(null)
-    const body = { instrumentId, condition: alertCondition, price: alertPrice }
-    const content = JSON.stringify(body)
-    // The same input after a lost response is the same request, not a second alert.
-    if (alertAttempt.current?.content !== content) alertAttempt.current = { content, key: newIdempotencyKey() }
-    const reload = async () => {
-      const rows = (await alertsApi.list()).alerts.filter((a) => a.instrumentId === instrumentId)
-      setInstrumentAlerts(rows)
-      return rows
-    }
-    try {
-      const saved = await alertsApi.create(body, alertAttempt.current.key).catch(async (error: unknown) => {
-        // The alert may have been saved although the response was lost.
-        const arrived = (await reload()).find((a) => !a.triggeredAt && a.condition === alertCondition && Number(a.price) === Number(alertPrice))
-        if (!arrived) throw error
-        return arrived
-      })
-      alertAttempt.current = null
-      // The server checks a new alert against the current price at once, and a retry returns
-      // the first alert even if it is gone by now. Show what exists, not what was answered.
-      const rows = await reload().catch(() => null)
-      if (rows && !rows.some((a) => a.id === saved.id)) {
-        setAlertError('このアラートは削除されています。もう一度保存してください')
-        return
-      }
-      if (!rows) setInstrumentAlerts((prev) => [saved, ...prev.filter((a) => a.id !== saved.id)])
-      setAlertOpen(false)
-    } catch { setAlertError('アラートを作成できません') }
-    finally { setAlertBusy(false) }
+    const result = await alertSubmission.submit({ instrumentId, condition: alertCondition, price: alertPrice })
+    if (result.alerts) setInstrumentAlerts(result.alerts)
+    else if (result.status === 'saved') setInstrumentAlerts((prev) => [result.alert, ...prev.filter((a) => a.id !== result.alert.id)])
+    if (result.status === 'saved') setAlertOpen(false)
+    else setAlertError(result.status === 'gone' ? 'このアラートは削除されています。もう一度保存してください' : 'アラートを作成できません')
+    setAlertBusy(false)
   }
 
   const removeAlert = async (id: string) => {
@@ -163,7 +142,6 @@ function InstrumentDetails({ instrumentId }: { instrumentId: string }) {
     setAlertBusy(true); setAlertError(null)
     try {
       await alertsApi.remove(id)
-      alertAttempt.current = null
       setInstrumentAlerts((prev) => prev.filter((alert) => alert.id !== id))
     } catch { setAlertError('アラートを削除できません') }
     finally { setAlertBusy(false) }

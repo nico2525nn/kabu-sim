@@ -71,18 +71,8 @@ func validateAmountCap(m money.Money) error {
 	return Err("AMOUNT_LIMIT", "金額は1,000兆円以下にしてください", 400)
 }
 
-// Deposit adds external virtual funds and updates the time-weighted return
+// DepositTx adds external virtual funds and updates the time-weighted return
 // chain so the deposit itself is not counted as investment performance.
-func (s *Store) Deposit(ctx context.Context, userID, accountID string, amount money.Money) (Account, error) {
-	var acc Account
-	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		var e error
-		acc, e = s.DepositTx(ctx, tx, userID, accountID, amount)
-		return e
-	})
-	return acc, err
-}
-
 func (s *Store) DepositTx(ctx context.Context, tx *sql.Tx, userID, accountID string, amount money.Money) (Account, error) {
 	acc, err := s.AccountOwnedTx(ctx, tx, userID, accountID)
 	if err != nil {

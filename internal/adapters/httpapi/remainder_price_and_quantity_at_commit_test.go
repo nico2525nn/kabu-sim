@@ -39,7 +39,7 @@ func newRemainderCommitFixture(t *testing.T) *remainderCommitFixture {
 	}
 	if _, _, _, err := svc.PlaceEasy(context.Background(), res.User.ID, application.OrderInput{
 		AccountID: res.Account.ID, InstrumentID: "JP:7203", Side: "BUY", AmountJPY: "10010", Type: "easy",
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/v1/accounts/" + res.Account.ID + "/holdings/JP:7203/sell-remainder"

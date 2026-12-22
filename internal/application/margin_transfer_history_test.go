@@ -43,7 +43,7 @@ func audit13MarginPID(t *testing.T, e *testEnv, acct string) string {
 func audit13MarginMove(t *testing.T, e *testEnv, from, to, qty string) {
 	t.Helper()
 	pid := audit13MarginPID(t, e, from)
-	_, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: from, ToAccountID: to, Margin: []storage.TransferMargin{{PositionID: pid, Quantity: qty}}})
+	_, err := e.svc.Transfer(context.Background(), e.user.ID, storage.TransferInput{FromAccountID: from, ToAccountID: to, Margin: []storage.TransferMargin{{PositionID: pid, Quantity: qty}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
