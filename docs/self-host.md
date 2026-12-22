@@ -7,8 +7,8 @@
 | 設定 | 用途 |
 | --- | --- |
 | `KABU_HOST_PORT` | ホストのループバックポート。既定は `8080` |
-| `KABU_COLLECTOR_TOKEN` | サーバーと価格取得用collectorの共有秘密値 |
-| `KABU_COOKIE_SECURE` | HTTPS経由で使う場合は `true` |
+| `KABU_COLLECTOR_TOKEN` | サーバーと価格取得用collectorの共有秘密値。必須。未設定、または公開済みの例の値では、どちらも起動しない |
+| `KABU_COOKIE_SECURE` | 既定は `true`（HTTPS用）。HTTPで直接開くローカル利用だけ `false`。それ以外の値では起動しません |
 
 起動は `GET /api/v1/health` で確認できます。
 
@@ -30,7 +30,7 @@ tailscale serve --bg --https=10443 http://127.0.0.1:8080
 ```sh
 python3.14 -m venv .venv
 .venv/bin/pip install -r collector/requirements.txt
-test -f .env || (umask 077; printf 'KABU_COLLECTOR_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env)
+test -f .env || (umask 077; printf 'KABU_COLLECTOR_TOKEN=%s\nKABU_COOKIE_SECURE=false\n' "$(openssl rand -hex 32)" > .env)
 set -a
 . ./.env
 set +a

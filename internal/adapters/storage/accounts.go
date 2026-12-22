@@ -11,10 +11,11 @@ import (
 	"kabu-sim/internal/domain/rules"
 )
 
-const (
-	MaxJPYAmount = "1000000000000000" // ¥1 quadrillion, technical display cap
-	MaxUSDAmount = "10000000000"      // $10 billion
-	MaxQuantity  = "1000000000"
+// Technical caps, far above any practice account.
+var (
+	maxJPYAmount = decimal.RequireFromString("1000000000000000") // ¥1 quadrillion
+	maxUSDAmount = decimal.RequireFromString("10000000000")      // $10 billion
+	MaxQuantity  = decimal.RequireFromString("1000000000")
 )
 
 type Account struct {
@@ -120,6 +121,12 @@ type MarginState struct {
 }
 
 func (s *Store) CreateAccount(ctx context.Context, userID, name string, mode rules.Mode, initial money.Money) (Account, error) {
+	return s.CreateAccountWithKey(ctx, userID, name, mode, initial, nil)
+}
+
+// CreateAccountWithKey opens the account and saves its receipt in one
+// transaction, so a resent request returns the first account, not a second one.
+func (s *Store) CreateAccountWithKey(ctx context.Context, userID, name string, mode rules.Mode, initial money.Money, meta *IdemCommand) (Account, error) {
 	if !mode.Valid() {
 		return Account{}, Err("VALIDATION", "mode must be EASY or FULL", 400)
 	}
@@ -136,6 +143,25 @@ func (s *Store) CreateAccount(ctx context.Context, userID, name string, mode rul
 	acc := Account{ID: NewID("acc"), UserID: userID, Name: name, Mode: mode, InitialCurrency: initial.Currency,
 		RuleProfile: s.Rules.ID, RuleVersion: s.Rules.Version, Version: 1, CreatedAt: now, UpdatedAt: now}
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		if meta != nil {
+			rec, ok, err := s.IdempotencyTx(ctx, tx, userID, meta.Key)
+			if err != nil {
+				return err
+			}
+			if ok {
+				if rec.RequestHash != meta.Hash {
+					return Err("IDEMPOTENCY_CONFLICT", "同じ操作キーで別の内容が送信されました。画面を更新してからやり直してください", 409)
+				}
+				var saved struct {
+					Account Account `json:"account"`
+				}
+				if err := unmarshalJSON(rec.ResponseBody, &saved); err != nil {
+					return err
+				}
+				acc = saved.Account
+				return nil
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO accounts(id,user_id,name,mode,initial_currency,rule_profile,rule_version,version,created_at,updated_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?)`, acc.ID, userID, acc.Name, mode, initial.Currency, acc.RuleProfile, acc.RuleVersion, 1, fmtTime(now), fmtTime(now)); err != nil {
 			return err
@@ -156,8 +182,13 @@ func (s *Store) CreateAccount(ctx context.Context, userID, name string, mode rul
 			VALUES(?,?,?,?,?,?,?,?,?,?)`, NewID("led"), acc.ID, "INITIAL_DEPOSIT", initial.Currency, decs(initial.Amount), initialJPY.String(), "account", acc.ID, "initial virtual funds", fmtTime(now)); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO margin_states(account_id,call_status,negative_equity_jpy,updated_at) VALUES(?,'NONE','0',?)`, acc.ID, fmtTime(now))
-		return err
+		if _, err := tx.ExecContext(ctx, `INSERT INTO margin_states(account_id,call_status,negative_equity_jpy,updated_at) VALUES(?,'NONE','0',?)`, acc.ID, fmtTime(now)); err != nil {
+			return err
+		}
+		if meta == nil {
+			return nil
+		}
+		return s.SaveIdempotencyTx(ctx, tx, userID, meta.Key, meta.Method, meta.Path, meta.Hash, 201, mustJSON(map[string]any{"account": acc}))
 	})
 	return acc, err
 }
@@ -182,7 +213,7 @@ func listAccounts(ctx context.Context, db interface {
 	out := []Account{}
 	for rows.Next() {
 		var a Account
-		var created, updated string
+		var created, updated timeColumn
 		if err := rows.Scan(&a.ID, &a.UserID, &a.Name, &a.Mode, &a.InitialCurrency, &a.RuleProfile, &a.RuleVersion, &a.Version, &created, &updated); err != nil {
 			return nil, err
 		}
@@ -193,22 +224,17 @@ func listAccounts(ctx context.Context, db interface {
 }
 
 func (s *Store) AccountOwned(ctx context.Context, userID, accountID string) (Account, error) {
-	var a Account
-	var created, updated string
-	err := s.DB.QueryRowContext(ctx, `SELECT id,user_id,name,mode,initial_currency,rule_profile,rule_version,version,created_at,updated_at
-		FROM accounts WHERE id=? AND user_id=?`, accountID, userID).
-		Scan(&a.ID, &a.UserID, &a.Name, &a.Mode, &a.InitialCurrency, &a.RuleProfile, &a.RuleVersion, &a.Version, &created, &updated)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Account{}, ErrNotFound
-	}
-	a.CreatedAt, a.UpdatedAt = parseTime(created), parseTime(updated)
-	return a, err
+	return s.accountOwned(ctx, s.DB, userID, accountID)
 }
 
 func (s *Store) AccountOwnedTx(ctx context.Context, tx *sql.Tx, userID, accountID string) (Account, error) {
+	return s.accountOwned(ctx, tx, userID, accountID)
+}
+
+func (s *Store) accountOwned(ctx context.Context, q querier, userID, accountID string) (Account, error) {
 	var a Account
-	var created, updated string
-	err := tx.QueryRowContext(ctx, `SELECT id,user_id,name,mode,initial_currency,rule_profile,rule_version,version,created_at,updated_at
+	var created, updated timeColumn
+	err := q.QueryRowContext(ctx, `SELECT id,user_id,name,mode,initial_currency,rule_profile,rule_version,version,created_at,updated_at
 		FROM accounts WHERE id=? AND user_id=?`, accountID, userID).
 		Scan(&a.ID, &a.UserID, &a.Name, &a.Mode, &a.InitialCurrency, &a.RuleProfile, &a.RuleVersion, &a.Version, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -223,7 +249,10 @@ func (s *Store) RenameAccount(ctx context.Context, userID, accountID, name strin
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
 	if n == 0 {
 		return ErrNotFound
 	}
@@ -239,7 +268,8 @@ func (s *Store) SetAccountMode(ctx context.Context, userID, accountID string, mo
 	now := s.now()
 	var acc Account
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		var created, updated, oldMode string
+		var oldMode string
+		var updated, created timeColumn
 		err := tx.QueryRowContext(ctx, `SELECT id,user_id,name,mode,initial_currency,rule_profile,rule_version,version,created_at,updated_at
 			FROM accounts WHERE id=? AND user_id=?`, accountID, userID).
 			Scan(&acc.ID, &acc.UserID, &acc.Name, &oldMode, &acc.InitialCurrency, &acc.RuleProfile, &acc.RuleVersion, &acc.Version, &created, &updated)
@@ -267,27 +297,8 @@ func (s *Store) SetAccountMode(ctx context.Context, userID, accountID string, mo
 	return acc, err
 }
 
-func (s *Store) CashBalances(ctx context.Context, accountID string) ([]CashBalance, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT currency,amount FROM cash_balances WHERE account_id=? ORDER BY currency`, accountID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []CashBalance{}
-	for rows.Next() {
-		var c CashBalance
-		var amt string
-		if err := rows.Scan(&c.Currency, &amt); err != nil {
-			return nil, err
-		}
-		c.Amount, c.AmountS = dec(amt), dec(amt).StringFixed(2)
-		out = append(out, c)
-	}
-	return out, rows.Err()
-}
-
 func (s *Store) cashTx(ctx context.Context, tx *sql.Tx, accountID string, ccy money.Currency) (decimal.Decimal, error) {
-	var amt string
+	var amt decColumn
 	err := tx.QueryRowContext(ctx, `SELECT amount FROM cash_balances WHERE account_id=? AND currency=?`, accountID, ccy).Scan(&amt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return decimal.Zero, nil
@@ -297,15 +308,12 @@ func (s *Store) cashTx(ctx context.Context, tx *sql.Tx, accountID string, ccy mo
 
 func (s *Store) addCashTx(ctx context.Context, tx *sql.Tx, accountID string, ccy money.Currency, delta decimal.Decimal, kind, refID string) error {
 	now := fmtTime(s.now())
-	var amt string
-	err := tx.QueryRowContext(ctx, `SELECT amount FROM cash_balances WHERE account_id=? AND currency=?`, accountID, ccy).Scan(&amt)
-	if errors.Is(err, sql.ErrNoRows) {
-		amt = "0"
-	} else if err != nil {
+	balance, err := s.cashTx(ctx, tx, accountID, ccy)
+	if err != nil {
 		return err
 	}
-	next := dec(amt).Add(delta)
-	if next.Abs().GreaterThan(dec(maxFor(ccy))) {
+	next := balance.Add(delta)
+	if next.Abs().GreaterThan(maxFor(ccy)) {
 		return Err("AMOUNT_LIMIT", "金額が大きすぎます", 400)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO cash_balances(account_id,currency,amount,updated_at) VALUES(?,?,?,?)
@@ -327,22 +335,21 @@ func (s *Store) addCashTx(ctx context.Context, tx *sql.Tx, accountID string, ccy
 	return err
 }
 
-func maxFor(ccy money.Currency) string {
+func maxFor(ccy money.Currency) decimal.Decimal {
 	if ccy == money.USD {
-		return MaxUSDAmount
+		return maxUSDAmount
 	}
-	return MaxJPYAmount
+	return maxJPYAmount
 }
 
 func validateAmountCap(m money.Money) error {
-	if m.Currency == money.JPY {
-		if m.Amount.GreaterThan(dec(MaxJPYAmount)) {
-			return Err("AMOUNT_LIMIT", "金額は1,000兆円以下にしてください", 400)
-		}
-	} else if m.Amount.GreaterThan(dec(MaxUSDAmount)) {
+	if !m.Amount.GreaterThan(maxFor(m.Currency)) {
+		return nil
+	}
+	if m.Currency == money.USD {
 		return Err("AMOUNT_LIMIT", "金額は100億ドル以下にしてください", 400)
 	}
-	return nil
+	return Err("AMOUNT_LIMIT", "金額は1,000兆円以下にしてください", 400)
 }
 
 // Deposit adds external virtual funds and updates the time-weighted return
@@ -371,14 +378,14 @@ func (s *Store) DepositTx(ctx context.Context, tx *sql.Tx, userID, accountID str
 	if _, err := s.accrueMarginAccountAsOfTx(ctx, tx, accountID, s.now()); err != nil {
 		return Account{}, err
 	}
-	before, _, err := s.EquityTx(ctx, tx, accountID)
+	before, err := s.EquityTx(ctx, tx, accountID)
 	if err != nil {
 		return Account{}, err
 	}
 	if err := s.addCashTx(ctx, tx, accountID, amount.Currency, amount.Amount.Round(amount.Currency.Scale()), "DEPOSIT", NewID("dep")); err != nil {
 		return Account{}, err
 	}
-	after, _, err := s.EquityTx(ctx, tx, accountID)
+	after, err := s.EquityTx(ctx, tx, accountID)
 	if err != nil {
 		return Account{}, err
 	}
@@ -452,10 +459,6 @@ func (s *Store) DepositIdem(ctx context.Context, userID, accountID string, amoun
 	return acc, replay, err
 }
 
-func (s *Store) applyFlowTx(ctx context.Context, tx *sql.Tx, accountID string, before, flow, after decimal.Decimal) error {
-	return s.applyFlowTxRef(ctx, tx, accountID, before, flow, after, "FLOW", "")
-}
-
 type marginFlowFact struct {
 	Before, After, Price, FX, CashBaked decimal.Decimal
 }
@@ -480,7 +483,7 @@ func (s *Store) rememberMarginOwnerTx(ctx context.Context, tx *sql.Tx, origin, a
 // applied cash restatement; that cash basis is stored separately so later
 // corporate actions can correct the flow boundary without double-applying.
 func (s *Store) marginFlowFactsTx(ctx context.Context, tx *sql.Tx, accountID string) (map[string]marginFlowFact, error) {
-	fx, err := s.fxTx(ctx, tx)
+	fx, fxKnown, err := s.valuationFXTx(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +496,8 @@ func (s *Store) marginFlowFactsTx(ctx context.Context, tx *sql.Tx, accountID str
 	}
 	out := map[string]marginFlowFact{}
 	for rows.Next() {
-		var origin, ccy, side, status, qty, entry, dep, ai, ab, price string
+		var origin, ccy, side, status string
+		var qty, entry, dep, ai, ab, price decColumn
 		if err := rows.Scan(&origin, &ccy, &side, &status, &qty, &entry, &dep, &ai, &ab, &price); err != nil {
 			rows.Close()
 			return nil, err
@@ -505,6 +509,10 @@ func (s *Store) marginFlowFactsTx(ctx context.Context, tx *sql.Tx, accountID str
 		if err := s.rememberMarginOwnerTx(ctx, tx, origin, accountID); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if ccy == string(money.USD) && !fxKnown {
+			// No value can be stated, so none is recorded as a fact.
+			continue
 		}
 		f := out[origin]
 		if status == "OPEN" && dec(qty).IsPositive() {
@@ -531,13 +539,16 @@ func (s *Store) marginFlowFactsTx(ctx context.Context, tx *sql.Tx, accountID str
 		}
 		out[origin] = f
 	}
-	rows.Close()
+	if err := closeRows(rows); err != nil {
+		return nil, err
+	}
 	restRows, err := tx.QueryContext(ctx, `SELECT origin_position_id,cash_delta_jpy FROM corporate_action_account_restatements WHERE account_id=?`, accountID)
 	if err != nil {
 		return nil, err
 	}
 	for restRows.Next() {
-		var origin, delta string
+		var origin string
+		var delta decColumn
 		if err := restRows.Scan(&origin, &delta); err != nil {
 			restRows.Close()
 			return nil, err
@@ -546,7 +557,9 @@ func (s *Store) marginFlowFactsTx(ctx context.Context, tx *sql.Tx, accountID str
 		f.CashBaked = f.CashBaked.Add(dec(delta))
 		out[origin] = f
 	}
-	restRows.Close()
+	if err := closeRows(restRows); err != nil {
+		return nil, err
+	}
 	ownerRows, err := tx.QueryContext(ctx, `SELECT origin_position_id FROM margin_origin_accounts WHERE account_id=?
 		UNION SELECT origin_position_id FROM performance_flow_margin_facts WHERE account_id=?`, accountID, accountID)
 	if err != nil {
@@ -561,26 +574,34 @@ func (s *Store) marginFlowFactsTx(ctx context.Context, tx *sql.Tx, accountID str
 		}
 		owners = append(owners, origin)
 	}
-	ownerRows.Close()
+	if err := closeRows(ownerRows); err != nil {
+		return nil, err
+	}
 	for _, origin := range owners {
 		if _, exists := out[origin]; exists {
 			continue
 		}
-		var ccy, side, entry, price string
+		var ccy, side string
+		var price, entry decColumn
 		err := tx.QueryRowContext(ctx, `SELECT p.currency,p.side,p.entry_price,COALESCE(q.price,'')
 			FROM margin_positions p LEFT JOIN quotes q ON q.instrument_id=p.instrument_id
 			WHERE COALESCE(NULLIF(p.origin_position_id,''),p.id)=?
 			ORDER BY p.original_opened_at DESC,p.id LIMIT 1`, origin).Scan(&ccy, &side, &entry, &price)
 		if err == sql.ErrNoRows {
-			var fx string
+			var fx decColumn
 			if err := tx.QueryRowContext(ctx, `SELECT price,fx_rate FROM performance_flow_margin_facts
 				WHERE origin_position_id=? AND account_id=? ORDER BY rowid DESC LIMIT 1`, origin, accountID).Scan(&price, &fx); err == nil {
 				out[origin] = marginFlowFact{Price: dec(price), FX: dec(fx)}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
 			}
 			continue
 		}
 		if err != nil {
 			return nil, err
+		}
+		if ccy == string(money.USD) && !fxKnown {
+			continue
 		}
 		p := dec(price)
 		if !p.IsPositive() {
@@ -602,7 +623,7 @@ func (s *Store) marginFlowFactsTx(ctx context.Context, tx *sql.Tx, accountID str
 // at recording time; later replay multiplies only the quantity that existed at
 // the boundary, never a post-event sale/transfer unit.
 func (s *Store) spotFlowFactsTx(ctx context.Context, tx *sql.Tx, accountID string) (map[string]spotFlowFact, error) {
-	fx, err := s.fxTx(ctx, tx)
+	fx, fxKnown, err := s.valuationFXTx(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -621,10 +642,14 @@ func (s *Store) spotFlowFactsTx(ctx context.Context, tx *sql.Tx, accountID strin
 	defer rows.Close()
 	out := map[string]spotFlowFact{}
 	for rows.Next() {
-		var instrument, ccy, qty, avg, price, lastAvg string
+		var instrument, ccy string
+		var price, avg, lastAvg, qty decColumn
 		var seq int64
 		if err := rows.Scan(&instrument, &ccy, &qty, &avg, &price, &lastAvg, &seq); err != nil {
 			return nil, err
+		}
+		if ccy == string(money.USD) && !fxKnown {
+			continue
 		}
 		p := dec(price)
 		if !p.IsPositive() {
@@ -647,7 +672,7 @@ func (s *Store) spotFlowFactsTx(ctx context.Context, tx *sql.Tx, accountID strin
 	return out, rows.Err()
 }
 
-func (s *Store) applyFlowTxRef(ctx context.Context, tx *sql.Tx, accountID string, before, flow, after decimal.Decimal, kind, refID string) error {
+func (s *Store) applyFlowTxRef(ctx context.Context, tx *sql.Tx, accountID string, before AccountEquity, flow decimal.Decimal, after AccountEquity, kind, refID string) error {
 	marginFacts, err := s.marginFlowFactsTx(ctx, tx, accountID)
 	if err != nil {
 		return err
@@ -659,14 +684,22 @@ func (s *Store) applyFlowTxRef(ctx context.Context, tx *sql.Tx, accountID string
 	return s.applyFlowTxRefFacts(ctx, tx, accountID, before, flow, after, kind, refID, marginFacts, spotFacts)
 }
 
-func (s *Store) applyFlowTxRefFacts(ctx context.Context, tx *sql.Tx, accountID string, before, flow, after decimal.Decimal,
+func (s *Store) applyFlowTxRefFacts(ctx context.Context, tx *sql.Tx, accountID string, before AccountEquity, flow decimal.Decimal, after AccountEquity,
 	kind, refID string, facts map[string]marginFlowFact, spotFacts map[string]spotFlowFact) error {
-	var factor, base string
+	var factor, base decColumn
 	err := tx.QueryRowContext(ctx, `SELECT cumulative_factor,base_equity_jpy FROM account_performance WHERE account_id=?`, accountID).Scan(&factor, &base)
 	if err != nil {
 		return err
 	}
-	newFactor, newBase := portfolioApply(dec(factor), dec(base), before, flow, after)
+	beforeJPY, afterJPY := before.JPY, after.JPY
+	if !before.Known || !after.Known {
+		// The dollars in this account cannot be valued now. The boundary keeps the
+		// last known value plus the flow, so the return neither gains nor loses
+		// here and the change since then is counted at the next boundary.
+		beforeJPY = dec(base)
+		afterJPY = beforeJPY.Add(flow)
+	}
+	newFactor, newBase := portfolioApply(dec(factor), dec(base), beforeJPY, afterJPY)
 	_, err = tx.ExecContext(ctx, `UPDATE account_performance SET cumulative_factor=?,base_equity_jpy=?,updated_at=? WHERE account_id=?`,
 		decs(newFactor), decs(newBase), fmtTime(s.now()), accountID)
 	if err != nil {
@@ -678,21 +711,23 @@ func (s *Store) applyFlowTxRefFacts(ctx context.Context, tx *sql.Tx, accountID s
 		return err
 	}
 	for arows.Next() {
-		var v string
+		var v decColumn
 		if err := arows.Scan(&v); err != nil {
 			arows.Close()
 			return err
 		}
 		baked = baked.Add(dec(v))
 	}
-	arows.Close()
+	if err := closeRows(arows); err != nil {
+		return err
+	}
 	eventID := NewID("pfe")
 	eventSeq, err := s.NextAuditSeqTx(ctx, tx)
 	if err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO performance_flow_events(id,account_id,kind,ref_id,before_jpy,flow_jpy,after_jpy,applied_adjustment_jpy,operation_seq,occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		eventID, accountID, kind, refID, before.String(), flow.String(), after.String(), baked.String(), eventSeq, fmtTime(s.now())); err != nil {
+		eventID, accountID, kind, refID, beforeJPY.String(), flow.String(), afterJPY.String(), baked.String(), eventSeq, fmtTime(s.now())); err != nil {
 		return err
 	}
 	for origin, f := range facts {
@@ -722,10 +757,11 @@ func (s *Store) applyFlowTxRefFacts(ctx context.Context, tx *sql.Tx, accountID s
 // in the recorded before/after values; they are never reset.
 func (s *Store) rebuildPerformanceTx(ctx context.Context, tx *sql.Tx, accountID string) error {
 	initial := decimal.Zero
-	var initialStr string
-	if err := tx.QueryRowContext(ctx, `SELECT initial_deposit_jpy FROM account_performance WHERE account_id=?`, accountID).Scan(&initialStr); err == nil {
-		initial = dec(initialStr)
+	var initialStr decColumn
+	if err := tx.QueryRowContext(ctx, `SELECT initial_deposit_jpy FROM account_performance WHERE account_id=?`, accountID).Scan(&initialStr); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
+	initial = dec(initialStr)
 	factor, base := decimal.NewFromInt(1), initial
 	var eventCount int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM performance_flow_events WHERE account_id=?`, accountID).Scan(&eventCount); err != nil {
@@ -739,7 +775,10 @@ func (s *Store) rebuildPerformanceTx(ctx context.Context, tx *sql.Tx, accountID 
 	if err != nil {
 		return err
 	}
-	type ev struct{ id, before, flow, after string }
+	type ev struct {
+		id                  string
+		before, flow, after decColumn
+	}
 	evs := []ev{}
 	for rows.Next() {
 		var e ev
@@ -749,7 +788,9 @@ func (s *Store) rebuildPerformanceTx(ctx context.Context, tx *sql.Tx, accountID 
 		}
 		evs = append(evs, e)
 	}
-	rows.Close()
+	if err := closeRows(rows); err != nil {
+		return err
+	}
 	for _, e := range evs {
 		beforeDelta, afterDelta := decimal.Zero, decimal.Zero
 		arows, err := tx.QueryContext(ctx, `SELECT before_delta_jpy,after_delta_jpy FROM performance_flow_adjustments WHERE event_id=? AND account_id=?`, e.id, accountID)
@@ -757,7 +798,7 @@ func (s *Store) rebuildPerformanceTx(ctx context.Context, tx *sql.Tx, accountID 
 			return err
 		}
 		for arows.Next() {
-			var bv, av string
+			var bv, av decColumn
 			if err := arows.Scan(&bv, &av); err != nil {
 				arows.Close()
 				return err
@@ -765,7 +806,9 @@ func (s *Store) rebuildPerformanceTx(ctx context.Context, tx *sql.Tx, accountID 
 			beforeDelta = beforeDelta.Add(dec(bv))
 			afterDelta = afterDelta.Add(dec(av))
 		}
-		arows.Close()
+		if err := closeRows(arows); err != nil {
+			return err
+		}
 		before := dec(e.before).Add(beforeDelta)
 		after := dec(e.after).Add(afterDelta)
 		if base.IsPositive() && before.IsPositive() {
@@ -782,7 +825,7 @@ func (s *Store) rebuildPerformanceTx(ctx context.Context, tx *sql.Tx, accountID 
 	return err
 }
 
-func portfolioApply(factor, base, before, flow, after decimal.Decimal) (decimal.Decimal, decimal.Decimal) {
+func portfolioApply(factor, base, before, after decimal.Decimal) (decimal.Decimal, decimal.Decimal) {
 	if base.IsPositive() && before.IsPositive() {
 		factor = factor.Mul(before.Div(base))
 	}
@@ -793,7 +836,15 @@ func portfolioApply(factor, base, before, flow, after decimal.Decimal) (decimal.
 }
 
 func (s *Store) Holdings(ctx context.Context, accountID string) ([]Holding, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,account_id,instrument_id,symbol,name,market,currency,quantity,avg_cost,cost_basis_native,
+	return s.holdings(ctx, s.DB, accountID)
+}
+
+func (s *Store) HoldingsTx(ctx context.Context, tx *sql.Tx, accountID string) ([]Holding, error) {
+	return s.holdings(ctx, tx, accountID)
+}
+
+func (s *Store) holdings(ctx context.Context, q querier, accountID string) ([]Holding, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id,account_id,instrument_id,symbol,name,market,currency,quantity,avg_cost,cost_basis_native,
 		transferred_value_jpy,transferred_quantity,transfer_count,opened_at,updated_at FROM holdings WHERE account_id=? AND quantity<>'0' ORDER BY symbol`, accountID)
 	if err != nil {
 		return nil, err
@@ -802,13 +853,14 @@ func (s *Store) Holdings(ctx context.Context, accountID string) ([]Holding, erro
 	out := []Holding{}
 	for rows.Next() {
 		var h Holding
-		var qty, avg, basis, tv, tq, opened, updated string
+		var qty, avg, basis, tv, tq decColumn
+		var opened, updated timeColumn
 		if err := rows.Scan(&h.ID, &h.AccountID, &h.InstrumentID, &h.Symbol, &h.Name, &h.Market, &h.Currency, &qty, &avg, &basis, &tv, &tq, &h.TransferCount, &opened, &updated); err != nil {
 			return nil, err
 		}
 		h.Quantity, h.AvgCost, h.CostBasisNative, h.TransferredValueJPY = dec(qty), dec(avg), dec(basis), dec(tv)
-		h.QuantityS, h.AvgCostS, h.CostBasisNativeS, h.TransferredValueJPYS = qty, avg, basis, tv
-		h.TransferredQuantity, h.TransferredQuantityS = dec(tq), tq
+		h.QuantityS, h.AvgCostS, h.CostBasisNativeS, h.TransferredValueJPYS = qty.text, avg.text, basis.text, tv.text
+		h.TransferredQuantity, h.TransferredQuantityS = dec(tq), tq.text
 		h.OpenedAt, h.UpdatedAt = parseTime(opened), parseTime(updated)
 		out = append(out, h)
 	}
@@ -816,184 +868,170 @@ func (s *Store) Holdings(ctx context.Context, accountID string) ([]Holding, erro
 }
 
 func (s *Store) MarginPositions(ctx context.Context, accountID string, includeClosed bool) ([]MarginPosition, error) {
-	query := `SELECT id,account_id,instrument_id,symbol,name,market,currency,side,quantity,entry_price,fx_rate_open,deposit_jpy,
-		accrued_interest_jpy,accrued_borrow_jpy,realized_pnl_jpy,transferred_value_jpy,transfer_count,status,opened_at,original_opened_at,
-		closed_at,close_price,close_fx,close_reason,rule_profile,rule_version FROM margin_positions WHERE account_id=?`
+	return s.marginPositions(ctx, s.DB, accountID, includeClosed)
+}
+
+// MarginPositionsTx lists the open positions of an account.
+func (s *Store) MarginPositionsTx(ctx context.Context, tx *sql.Tx, accountID string) ([]MarginPosition, error) {
+	return s.marginPositions(ctx, tx, accountID, false)
+}
+
+func (s *Store) marginPositions(ctx context.Context, q querier, accountID string, includeClosed bool) ([]MarginPosition, error) {
+	query := `SELECT ` + marginPositionCols + ` FROM margin_positions WHERE account_id=?`
 	if !includeClosed {
 		query += ` AND status='OPEN'`
 	}
-	query += ` ORDER BY original_opened_at, id`
-	rows, err := s.DB.QueryContext(ctx, query, accountID)
+	rows, err := q.QueryContext(ctx, query+` ORDER BY original_opened_at,id`, accountID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []MarginPosition{}
 	for rows.Next() {
-		var p MarginPosition
-		var qty, entry, fx, dep, ai, ab, rp, tv, opened, original string
-		var closed, closePrice, closeFX sql.NullString
-		if err := rows.Scan(&p.ID, &p.AccountID, &p.InstrumentID, &p.Symbol, &p.Name, &p.Market, &p.Currency, &p.Side, &qty, &entry, &fx, &dep,
-			&ai, &ab, &rp, &tv, &p.TransferCount, &p.Status, &opened, &original, &closed, &closePrice, &closeFX, &p.CloseReason, &p.RuleProfile, &p.RuleVersion); err != nil {
+		p, err := scanMarginPosition(rows)
+		if err != nil {
 			return nil, err
-		}
-		p.Quantity, p.EntryPrice, p.FXRateOpen, p.DepositJPY = dec(qty), dec(entry), dec(fx), dec(dep)
-		p.AccruedInterestJPY, p.AccruedBorrowJPY, p.RealizedPNLJPY, p.TransferredValueJPY = dec(ai), dec(ab), dec(rp), dec(tv)
-		p.QuantityS, p.EntryPriceS, p.FXRateOpenS, p.DepositJPYS = qty, entry, fx, dep
-		p.AccruedInterestJPYS, p.AccruedBorrowJPYS, p.RealizedPNLJPYS, p.TransferredValueJPYS = ai, ab, rp, tv
-		p.OpenedAt, p.OriginalOpenedAt = parseTime(opened), parseTime(original)
-		if closePrice.Valid {
-			p.ClosePrice, p.ClosePriceS = dec(closePrice.String), closePrice.String
-		}
-		if closeFX.Valid {
-			p.CloseFX = dec(closeFX.String)
-		}
-		if closed.Valid {
-			t := parseTime(closed.String)
-			p.ClosedAt = &t
 		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) Performance(ctx context.Context, accountID string) (Performance, error) {
-	var p Performance
-	var factor, base, initial, updated string
-	err := s.DB.QueryRowContext(ctx, `SELECT account_id,cumulative_factor,base_equity_jpy,initial_deposit_jpy,updated_at
-		FROM account_performance WHERE account_id=?`, accountID).Scan(&p.AccountID, &factor, &base, &initial, &updated)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Performance{}, ErrNotFound
+const marginPositionCols = `id,account_id,instrument_id,symbol,name,market,currency,side,quantity,entry_price,fx_rate_open,deposit_jpy,
+	accrued_interest_jpy,accrued_borrow_jpy,realized_pnl_jpy,transferred_value_jpy,transfer_count,status,opened_at,original_opened_at,
+	closed_at,close_price,close_fx,close_reason,rule_profile,rule_version`
+
+func scanMarginPosition(row interface{ Scan(...any) error }) (MarginPosition, error) {
+	var p MarginPosition
+	var qty, entry, fx, dep, ai, ab, rp, tv decColumn
+	var opened, original timeColumn
+	var closed timeColumn
+	var closePrice, closeFX decColumn
+	if err := row.Scan(&p.ID, &p.AccountID, &p.InstrumentID, &p.Symbol, &p.Name, &p.Market, &p.Currency, &p.Side, &qty, &entry, &fx, &dep,
+		&ai, &ab, &rp, &tv, &p.TransferCount, &p.Status, &opened, &original, &closed, &closePrice, &closeFX, &p.CloseReason, &p.RuleProfile, &p.RuleVersion); err != nil {
+		return MarginPosition{}, err
 	}
-	p.CumulativeFactor, p.BaseEquityJPY, p.InitialDepositJPY = dec(factor), dec(base), dec(initial)
-	p.CumulativeFactorS, p.BaseEquityJPYS, p.InitialDepositJPYS = factor, base, initial
-	p.UpdatedAt = parseTime(updated)
-	return p, err
+	p.Quantity, p.EntryPrice, p.FXRateOpen, p.DepositJPY = dec(qty), dec(entry), dec(fx), dec(dep)
+	p.AccruedInterestJPY, p.AccruedBorrowJPY, p.RealizedPNLJPY, p.TransferredValueJPY = dec(ai), dec(ab), dec(rp), dec(tv)
+	p.QuantityS, p.EntryPriceS, p.FXRateOpenS, p.DepositJPYS = qty.text, entry.text, fx.text, dep.text
+	p.AccruedInterestJPYS, p.AccruedBorrowJPYS, p.RealizedPNLJPYS, p.TransferredValueJPYS = ai.text, ab.text, rp.text, tv.text
+	p.OpenedAt, p.OriginalOpenedAt = parseTime(opened), parseTime(original)
+	p.ClosePrice, p.ClosePriceS, p.CloseFX = dec(closePrice), closePrice.text, dec(closeFX)
+	p.ClosedAt = closed.ptr()
+	return p, nil
 }
 
-func (s *Store) MarginState(ctx context.Context, accountID string) (MarginState, error) {
-	var m MarginState
-	var deadline sql.NullString
-	var updated, neg string
-	err := s.DB.QueryRowContext(ctx, `SELECT account_id,call_status,call_deadline,call_reason,call_market,negative_equity_jpy,updated_at
-		FROM margin_states WHERE account_id=?`, accountID).Scan(&m.AccountID, &m.CallStatus, &deadline, &m.CallReason, &m.CallMarket, &neg, &updated)
-	if errors.Is(err, sql.ErrNoRows) {
-		return MarginState{AccountID: accountID, CallStatus: "NONE", NegativeEquityJPY: decimal.Zero, NegativeEquityJPYS: "0", UpdatedAt: s.now()}, nil
-	}
-	if deadline.Valid {
-		t := parseTime(deadline.String)
-		m.CallDeadline = &t
-	}
-	m.NegativeEquityJPY, m.NegativeEquityJPYS, m.UpdatedAt = dec(neg), neg, parseTime(updated)
-	return m, err
+// AccountEquity is an account's total assets in JPY.
+type AccountEquity struct {
+	JPY decimal.Decimal
+	// Known is false when the account holds dollars and no USD/JPY rate exists
+	// yet. JPY then covers only the yen part and must not decide anything.
+	Known bool
 }
 
 // EquityTx computes total account assets in JPY: cash + spot market value +
-// margin equity. Missing quotes fall back to cost basis and set usedFallback.
-// The fallback is explicit and never labelled as a live quote.
-func (s *Store) EquityTx(ctx context.Context, tx *sql.Tx, accountID string) (decimal.Decimal, bool, error) {
-	fx, err := s.fxTx(ctx, tx)
+// margin equity. Missing quotes fall back to cost basis.
+func (s *Store) EquityTx(ctx context.Context, tx *sql.Tx, accountID string) (AccountEquity, error) {
+	fx, fxKnown, err := s.valuationFXTx(ctx, tx)
 	if err != nil {
-		return decimal.Zero, false, err
+		return AccountEquity{}, err
 	}
 	total := decimal.Zero
-	fallback := false
+	known := true
+	add := func(ccy string, native decimal.Decimal) {
+		if ccy == string(money.USD) {
+			known = known && (fxKnown || native.IsZero())
+			native = native.Mul(fx)
+		}
+		total = total.Add(native)
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT currency,amount FROM cash_balances WHERE account_id=?`, accountID)
 	if err != nil {
-		return decimal.Zero, false, err
+		return AccountEquity{}, err
 	}
 	for rows.Next() {
-		var ccy, amt string
+		var ccy string
+		var amt decColumn
 		if err := rows.Scan(&ccy, &amt); err != nil {
 			rows.Close()
-			return decimal.Zero, false, err
+			return AccountEquity{}, err
 		}
-		v := dec(amt)
-		if ccy == "USD" {
-			v = v.Mul(fx)
-		}
-		total = total.Add(v)
+		add(ccy, dec(amt))
 	}
-	rows.Close()
+	if err := closeRows(rows); err != nil {
+		return AccountEquity{}, err
+	}
 	rows, err = tx.QueryContext(ctx, `SELECT h.currency,h.quantity,COALESCE(q.price,''),h.avg_cost FROM holdings h
 		LEFT JOIN quotes q ON q.instrument_id=h.instrument_id WHERE h.account_id=? AND h.quantity<>'0'`, accountID)
 	if err != nil {
-		return decimal.Zero, false, err
+		return AccountEquity{}, err
 	}
 	for rows.Next() {
-		var ccy, qty, price, avg string
+		var ccy string
+		var price, avg, qty decColumn
 		if err := rows.Scan(&ccy, &qty, &price, &avg); err != nil {
 			rows.Close()
-			return decimal.Zero, false, err
+			return AccountEquity{}, err
 		}
 		p := dec(price)
-		rate := decimal.NewFromInt(1)
-		if ccy == "USD" {
-			rate = fx
-		}
 		if !p.IsPositive() {
 			p = dec(avg)
-			fallback = true
 		}
-		total = total.Add(dec(qty).Mul(p).Mul(rate))
+		add(ccy, dec(qty).Mul(p))
 	}
-	rows.Close()
+	if err := closeRows(rows); err != nil {
+		return AccountEquity{}, err
+	}
 	rows, err = tx.QueryContext(ctx, `SELECT p.currency,p.side,p.quantity,p.entry_price,p.deposit_jpy,p.accrued_interest_jpy,p.accrued_borrow_jpy,
 		COALESCE(q.price,'') FROM margin_positions p LEFT JOIN quotes q ON q.instrument_id=p.instrument_id
 		WHERE p.account_id=? AND p.status='OPEN'`, accountID)
 	if err != nil {
-		return decimal.Zero, false, err
+		return AccountEquity{}, err
 	}
 	for rows.Next() {
-		var ccy, side, qty, entry, dep, ai, ab, price string
+		var ccy, side string
+		var price, dep, ai, ab, qty, entry decColumn
 		if err := rows.Scan(&ccy, &side, &qty, &entry, &dep, &ai, &ab, &price); err != nil {
 			rows.Close()
-			return decimal.Zero, false, err
+			return AccountEquity{}, err
 		}
 		p := dec(price)
 		if !p.IsPositive() {
 			p = dec(entry)
-			fallback = true
 		}
 		eq := dec(dep).Sub(dec(ai)).Sub(dec(ab))
 		d := dec(qty).Mul(p.Sub(dec(entry)))
 		if side == "SHORT" {
 			d = dec(qty).Mul(dec(entry).Sub(p))
 		}
-		if ccy == "USD" {
-			d = d.Mul(fx)
-		}
-		total = total.Add(eq.Add(d))
+		add(ccy, d)
+		total = total.Add(eq)
 	}
-	rows.Close()
-	return total.Round(0), fallback, nil
+	if err := closeRows(rows); err != nil {
+		return AccountEquity{}, err
+	}
+	return AccountEquity{JPY: total.Round(0), Known: known}, nil
 }
 
-func (s *Store) Equity(ctx context.Context, accountID string) (decimal.Decimal, bool, error) {
-	var total decimal.Decimal
-	var fallback bool
+func (s *Store) Equity(ctx context.Context, accountID string) (AccountEquity, error) {
+	var out AccountEquity
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		var e error
-		total, fallback, e = s.EquityTx(ctx, tx, accountID)
+		out, e = s.EquityTx(ctx, tx, accountID)
 		return e
 	})
-	return total, fallback, err
+	return out, err
 }
 
-// fxTx supplies a provisional rate for valuation. Financial postings use FXRateTx.
-func (s *Store) fxTx(ctx context.Context, tx *sql.Tx) (decimal.Decimal, error) {
-	var p string
-	err := tx.QueryRowContext(ctx, `SELECT price FROM quotes WHERE instrument_id='FX:USDJPY'`).Scan(&p)
-	if errors.Is(err, sql.ErrNoRows) {
-		return decimal.NewFromInt(1), nil
+// valuationFXTx returns the USD/JPY rate for valuing an account, and false when
+// none is known yet. Callers decide what an unknown rate means for them: a
+// stand-in such as 1 would turn dollars into yen. Postings use FXRateTx.
+func (s *Store) valuationFXTx(ctx context.Context, tx *sql.Tx) (decimal.Decimal, bool, error) {
+	rate, _, err := s.latestFX(ctx, tx)
+	if FXUnavailable(err) {
+		return decimal.Zero, false, nil
 	}
-	if err != nil {
-		return decimal.Zero, err
-	}
-	if d := dec(p); d.IsPositive() {
-		return d, nil
-	}
-	return decimal.NewFromInt(1), nil
+	return rate, err == nil, err
 }
 
 func (s *Store) fundingJPYTx(ctx context.Context, tx *sql.Tx, currency money.Currency, amount decimal.Decimal) (decimal.Decimal, error) {
@@ -1008,16 +1046,36 @@ func (s *Store) fundingJPYTx(ctx context.Context, tx *sql.Tx, currency money.Cur
 }
 
 func (s *Store) LatestFX(ctx context.Context) (decimal.Decimal, time.Time, error) {
-	var p, t string
-	err := s.DB.QueryRowContext(ctx, `SELECT price,market_time FROM quotes WHERE instrument_id='FX:USDJPY'`).Scan(&p, &t)
-	if errors.Is(err, sql.ErrNoRows) {
-		return decimal.Zero, time.Time{}, Err("FX_UNAVAILABLE", "為替レートをまだ取得できていません。しばらくしてからやり直してください", 503)
-	}
-	if err != nil {
+	return s.latestFX(ctx, s.DB)
+}
+
+func (s *Store) LatestFXTx(ctx context.Context, tx *sql.Tx) (decimal.Decimal, time.Time, error) {
+	return s.latestFX(ctx, tx)
+}
+
+// latestFX is the only reader of the USD/JPY rate. No usable rate is always the
+// FX_UNAVAILABLE error, never a number a caller could calculate with.
+func (s *Store) latestFX(ctx context.Context, q querier) (decimal.Decimal, time.Time, error) {
+	var p decColumn
+	var t timeColumn
+	err := q.QueryRowContext(ctx, `SELECT price,market_time FROM quotes WHERE instrument_id='FX:USDJPY'`).Scan(&p, &t)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return decimal.Zero, time.Time{}, err
 	}
-	d := dec(p)
-	return d, parseTime(t), nil
+	rate := dec(p)
+	if !rate.IsPositive() {
+		return decimal.Zero, time.Time{}, Err(fxUnavailable, "為替レートをまだ取得できていません。しばらくしてからやり直してください", 503)
+	}
+	return rate, parseTime(t), nil
+}
+
+const fxUnavailable = "FX_UNAVAILABLE"
+
+// FXUnavailable reports whether err means that no USD/JPY rate is known yet,
+// as opposed to a failure to read it.
+func FXUnavailable(err error) bool {
+	var app *AppError
+	return errors.As(err, &app) && app.Code == fxUnavailable
 }
 
 func (s *Store) SetFX(ctx context.Context, rate decimal.Decimal, marketTime, source string) error {
@@ -1092,19 +1150,25 @@ func (s *Store) ClearMarginCall(ctx context.Context, accountID string) error {
 }
 
 func (s *Store) SetNegativeEquity(ctx context.Context, accountID string, amount decimal.Decimal) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE margin_states SET negative_equity_jpy=?,updated_at=? WHERE account_id=?`,
-		decs(amount.Round(0)), s.nowString(), accountID)
-	return err
+	return s.setNegativeEquity(ctx, s.DB, accountID, amount)
 }
 
 func (s *Store) SetNegativeEquityTx(ctx context.Context, tx *sql.Tx, accountID string, amount decimal.Decimal) error {
-	_, err := tx.ExecContext(ctx, `UPDATE margin_states SET negative_equity_jpy=?,updated_at=? WHERE account_id=?`,
+	return s.setNegativeEquity(ctx, tx, accountID, amount)
+}
+
+func (s *Store) setNegativeEquity(ctx context.Context, q querier, accountID string, amount decimal.Decimal) error {
+	_, err := q.ExecContext(ctx, `UPDATE margin_states SET negative_equity_jpy=?,updated_at=? WHERE account_id=?`,
 		decs(amount.Round(0)), fmtTime(s.now()), accountID)
 	return err
 }
 
-func (s *Store) AccountModes(ctx context.Context, accountID string) ([]map[string]any, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT from_mode,to_mode,rule_profile,rule_version,effective_at FROM account_mode_history WHERE account_id=? ORDER BY effective_at`, accountID)
+func (s *Store) AccountModesTx(ctx context.Context, tx *sql.Tx, accountID string) ([]map[string]any, error) {
+	return s.accountModes(ctx, tx, accountID)
+}
+
+func (s *Store) accountModes(ctx context.Context, q querier, accountID string) ([]map[string]any, error) {
+	rows, err := q.QueryContext(ctx, `SELECT from_mode,to_mode,rule_profile,rule_version,effective_at FROM account_mode_history WHERE account_id=? ORDER BY effective_at`, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -1128,8 +1192,16 @@ func (s *Store) BumpAccountVersion(ctx context.Context, tx *sql.Tx, accountID st
 // NetFundingJPY sums external funding events in JPY. Account transfers are
 // external to the destination account even though they are internal to the
 // user; trading P&L, fees and conversions are excluded.
+func (s *Store) CashBalances(ctx context.Context, accountID string) ([]CashBalance, error) {
+	return s.cashBalances(ctx, s.DB, accountID)
+}
+
 func (s *Store) CashBalancesTx(ctx context.Context, tx *sql.Tx, accountID string) ([]CashBalance, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT currency,amount FROM cash_balances WHERE account_id=? ORDER BY currency`, accountID)
+	return s.cashBalances(ctx, tx, accountID)
+}
+
+func (s *Store) cashBalances(ctx context.Context, q querier, accountID string) ([]CashBalance, error) {
+	rows, err := q.QueryContext(ctx, `SELECT currency,amount FROM cash_balances WHERE account_id=? ORDER BY currency`, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -1137,20 +1209,25 @@ func (s *Store) CashBalancesTx(ctx context.Context, tx *sql.Tx, accountID string
 	out := []CashBalance{}
 	for rows.Next() {
 		var c CashBalance
-		var amt string
+		var amt decColumn
 		if err := rows.Scan(&c.Currency, &amt); err != nil {
 			return nil, err
 		}
-		c.Amount, c.AmountS = dec(amt), amt
+		c.Amount, c.AmountS = dec(amt), amt.text
 		out = append(out, c)
 	}
 	return out, rows.Err()
 }
 
 func (s *Store) PerformanceTx(ctx context.Context, tx *sql.Tx, accountID string) (Performance, error) {
+	return s.performance(ctx, tx, accountID)
+}
+
+func (s *Store) performance(ctx context.Context, q querier, accountID string) (Performance, error) {
 	var p Performance
-	var factor, base, initial, updated string
-	err := tx.QueryRowContext(ctx, `SELECT account_id,cumulative_factor,base_equity_jpy,initial_deposit_jpy,updated_at
+	var factor, base, initial decColumn
+	var updated timeColumn
+	err := q.QueryRowContext(ctx, `SELECT account_id,cumulative_factor,base_equity_jpy,initial_deposit_jpy,updated_at
 		FROM account_performance WHERE account_id=?`, accountID).Scan(&p.AccountID, &factor, &base, &initial, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Performance{}, ErrNotFound
@@ -1159,16 +1236,25 @@ func (s *Store) PerformanceTx(ctx context.Context, tx *sql.Tx, accountID string)
 		return Performance{}, err
 	}
 	p.CumulativeFactor, p.BaseEquityJPY, p.InitialDepositJPY = dec(factor), dec(base), dec(initial)
-	p.CumulativeFactorS, p.BaseEquityJPYS, p.InitialDepositJPYS = factor, base, initial
+	p.CumulativeFactorS, p.BaseEquityJPYS, p.InitialDepositJPYS = factor.text, base.text, initial.text
 	p.UpdatedAt = parseTime(updated)
 	return p, nil
 }
 
+func (s *Store) MarginState(ctx context.Context, accountID string) (MarginState, error) {
+	return s.marginState(ctx, s.DB, accountID)
+}
+
 func (s *Store) MarginStateTx(ctx context.Context, tx *sql.Tx, accountID string) (MarginState, error) {
+	return s.marginState(ctx, tx, accountID)
+}
+
+func (s *Store) marginState(ctx context.Context, q querier, accountID string) (MarginState, error) {
 	var m MarginState
-	var deadline sql.NullString
-	var updated, neg string
-	err := tx.QueryRowContext(ctx, `SELECT account_id,call_status,call_deadline,call_reason,call_market,negative_equity_jpy,updated_at
+	var deadline timeColumn
+	var neg decColumn
+	var updated timeColumn
+	err := q.QueryRowContext(ctx, `SELECT account_id,call_status,call_deadline,call_reason,call_market,negative_equity_jpy,updated_at
 		FROM margin_states WHERE account_id=?`, accountID).Scan(&m.AccountID, &m.CallStatus, &deadline, &m.CallReason, &m.CallMarket, &neg, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MarginState{AccountID: accountID, CallStatus: "NONE", NegativeEquityJPY: decimal.Zero, NegativeEquityJPYS: "0", UpdatedAt: s.now()}, nil
@@ -1176,11 +1262,8 @@ func (s *Store) MarginStateTx(ctx context.Context, tx *sql.Tx, accountID string)
 	if err != nil {
 		return MarginState{}, err
 	}
-	if deadline.Valid {
-		t := parseTime(deadline.String)
-		m.CallDeadline = &t
-	}
-	m.NegativeEquityJPY, m.NegativeEquityJPYS, m.UpdatedAt = dec(neg), neg, parseTime(updated)
+	m.CallDeadline = deadline.ptr()
+	m.NegativeEquityJPY, m.NegativeEquityJPYS, m.UpdatedAt = dec(neg), neg.text, parseTime(updated)
 	return m, nil
 }
 
@@ -1193,82 +1276,13 @@ func (s *Store) NetFundingJPYTx(ctx context.Context, tx *sql.Tx, accountID strin
 	defer rows.Close()
 	total := decimal.Zero
 	for rows.Next() {
-		var ccy, amount, amountJPY string
+		var ccy string
+		var amountJPY, amount decColumn
 		if err := rows.Scan(&ccy, &amount, &amountJPY); err != nil {
 			return decimal.Zero, err
 		}
 		v := dec(amountJPY)
-		if amountJPY == "" {
-			v = dec(amount)
-			if ccy == "USD" {
-				v = v.Mul(fx)
-			}
-		}
-		total = total.Add(v)
-	}
-	return total.Round(0), rows.Err()
-}
-
-func (s *Store) LatestFXTx(ctx context.Context, tx *sql.Tx) (decimal.Decimal, time.Time, error) {
-	var p, t string
-	err := tx.QueryRowContext(ctx, `SELECT price,market_time FROM quotes WHERE instrument_id='FX:USDJPY'`).Scan(&p, &t)
-	if errors.Is(err, sql.ErrNoRows) {
-		return decimal.Zero, time.Time{}, Err("FX_UNAVAILABLE", "為替レートをまだ取得できていません。しばらくしてからやり直してください", 503)
-	}
-	if err != nil {
-		return decimal.Zero, time.Time{}, err
-	}
-	return dec(p), parseTime(t), nil
-}
-
-func (s *Store) MarginPositionsTx(ctx context.Context, tx *sql.Tx, accountID string) ([]MarginPosition, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,account_id,instrument_id,symbol,name,market,currency,side,quantity,entry_price,fx_rate_open,deposit_jpy,
-		accrued_interest_jpy,accrued_borrow_jpy,realized_pnl_jpy,transferred_value_jpy,transfer_count,status,opened_at,original_opened_at,
-		closed_at,close_price,close_fx,close_reason,rule_profile,rule_version
-		FROM margin_positions WHERE account_id=? AND status='OPEN' ORDER BY original_opened_at,id`, accountID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []MarginPosition{}
-	for rows.Next() {
-		var p MarginPosition
-		var qty, entry, fx, dep, ai, ab, rp, tv, opened, original string
-		var closed, closePrice, closeFX sql.NullString
-		if err := rows.Scan(&p.ID, &p.AccountID, &p.InstrumentID, &p.Symbol, &p.Name, &p.Market, &p.Currency, &p.Side, &qty, &entry, &fx, &dep,
-			&ai, &ab, &rp, &tv, &p.TransferCount, &p.Status, &opened, &original, &closed, &closePrice, &closeFX, &p.CloseReason, &p.RuleProfile, &p.RuleVersion); err != nil {
-			return nil, err
-		}
-		p.Quantity, p.EntryPrice, p.FXRateOpen, p.DepositJPY = dec(qty), dec(entry), dec(fx), dec(dep)
-		p.AccruedInterestJPY, p.AccruedBorrowJPY, p.RealizedPNLJPY, p.TransferredValueJPY = dec(ai), dec(ab), dec(rp), dec(tv)
-		p.QuantityS, p.EntryPriceS, p.FXRateOpenS, p.DepositJPYS = qty, entry, fx, dep
-		p.AccruedInterestJPYS, p.AccruedBorrowJPYS, p.RealizedPNLJPYS, p.TransferredValueJPYS = ai, ab, rp, tv
-		p.OpenedAt, p.OriginalOpenedAt = parseTime(opened), parseTime(original)
-		if closed.Valid {
-			t := parseTime(closed.String)
-			p.ClosedAt = &t
-		}
-		p.ClosePrice, p.ClosePriceS, p.CloseFX = dec(closePrice.String), closePrice.String, dec(closeFX.String)
-		out = append(out, p)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) NetFundingJPY(ctx context.Context, accountID string, fx decimal.Decimal) (decimal.Decimal, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT currency,amount,COALESCE(amount_jpy,'') FROM ledger_entries WHERE account_id=? AND kind IN
-		('INITIAL_DEPOSIT','DEPOSIT','TRANSFER_IN','TRANSFER_OUT','NEGATIVE_EQUITY_WRITE')`, accountID)
-	if err != nil {
-		return decimal.Zero, err
-	}
-	defer rows.Close()
-	total := decimal.Zero
-	for rows.Next() {
-		var ccy, amount, amountJPY string
-		if err := rows.Scan(&ccy, &amount, &amountJPY); err != nil {
-			return decimal.Zero, err
-		}
-		v := dec(amountJPY)
-		if amountJPY == "" {
+		if amountJPY.text == "" {
 			v = dec(amount)
 			if ccy == "USD" {
 				v = v.Mul(fx)
@@ -1282,10 +1296,18 @@ func (s *Store) NetFundingJPY(ctx context.Context, accountID string, fx decimal.
 }
 
 func (s *Store) Ledger(ctx context.Context, accountID string, limit int) ([]map[string]any, error) {
+	return s.ledger(ctx, s.DB, accountID, limit)
+}
+
+func (s *Store) LedgerTx(ctx context.Context, tx *sql.Tx, accountID string, limit int) ([]map[string]any, error) {
+	return s.ledger(ctx, tx, accountID, limit)
+}
+
+func (s *Store) ledger(ctx context.Context, q querier, accountID string, limit int) ([]map[string]any, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT kind,currency,amount,instrument_id,quantity,ref_type,ref_id,memo,created_at
+	rows, err := q.QueryContext(ctx, `SELECT kind,currency,amount,instrument_id,quantity,ref_type,ref_id,memo,created_at
 		FROM ledger_entries WHERE account_id=? ORDER BY created_at DESC, id DESC LIMIT ?`, accountID, limit)
 	if err != nil {
 		return nil, err

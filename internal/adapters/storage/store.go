@@ -74,6 +74,13 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.DB.Close() }
 
+// querier is what *sql.DB and *sql.Tx share, so a statement is written once.
+type querier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 func (s *Store) migrate() error {
 	body, err := migrationFS.ReadFile("migrations/001_init.sql")
 	if err != nil {
@@ -121,7 +128,9 @@ func (s *Store) migrate() error {
 			}
 		}
 	}
-	_, _ = s.DB.Exec(`UPDATE margin_positions SET lot_id=id WHERE lot_id=''`)
+	if _, err := s.DB.Exec(`UPDATE margin_positions SET lot_id=id WHERE lot_id=''`); err != nil {
+		return fmt.Errorf("backfill margin lot ids: %w", err)
+	}
 	if err := s.migratePerformanceFlowAdjustments(); err != nil {
 		return err
 	}
@@ -134,9 +143,13 @@ func (s *Store) migrate() error {
 	// Existing rows get stable lineage defaults; fresh rows are linked directly
 	// by the order/fill writers. Legacy opening matches must be unique within
 	// the account, otherwise the lineage is explicitly ambiguous.
-	_, _ = s.DB.Exec(`UPDATE margin_positions SET origin_position_id=id WHERE origin_position_id=''`)
-	_, _ = s.DB.Exec(`UPDATE fills SET margin_position_id=COALESCE((SELECT o.margin_position_id FROM orders o WHERE o.id=fills.order_id),'')
-		WHERE margin_position_id='' AND effect='CLOSE'`)
+	if _, err := s.DB.Exec(`UPDATE margin_positions SET origin_position_id=id WHERE origin_position_id=''`); err != nil {
+		return fmt.Errorf("backfill margin origins: %w", err)
+	}
+	if _, err := s.DB.Exec(`UPDATE fills SET margin_position_id=COALESCE((SELECT o.margin_position_id FROM orders o WHERE o.id=fills.order_id),'')
+		WHERE margin_position_id='' AND effect='CLOSE'`); err != nil {
+		return fmt.Errorf("backfill fill positions: %w", err)
+	}
 	if _, err := s.DB.Exec(`UPDATE margin_positions SET open_fill_id=(
 		SELECT f.id FROM fills f WHERE f.instrument_id=margin_positions.instrument_id
 		AND f.account_id=margin_positions.account_id AND f.product='MARGIN' AND f.effect='OPEN'
@@ -174,8 +187,16 @@ func (s *Store) SaveRuleProfile(profile rules.RuleSet) error {
 }
 
 func (s *Store) RuleProfile(version string) (rules.RuleSet, error) {
+	return ruleProfile(context.Background(), s.DB, version)
+}
+
+func (s *Store) RuleProfileTx(ctx context.Context, tx *sql.Tx, version string) (rules.RuleSet, error) {
+	return ruleProfile(ctx, tx, version)
+}
+
+func ruleProfile(ctx context.Context, q querier, version string) (rules.RuleSet, error) {
 	var data string
-	err := s.DB.QueryRow(`SELECT profile_json FROM rule_profiles WHERE version=?`, version).Scan(&data)
+	err := q.QueryRowContext(ctx, `SELECT profile_json FROM rule_profiles WHERE version=?`, version).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return rules.RuleSet{}, ErrNotFound
 	}
@@ -227,36 +248,13 @@ func NewID(prefix string) string {
 	return prefix + "_" + hex.EncodeToString(b)
 }
 
-func dec(s string) decimal.Decimal {
-	if s == "" {
-		return decimal.Zero
-	}
-	d, err := decimal.NewFromString(s)
-	if err != nil {
-		return decimal.Zero
-	}
-	return d
+// closeRows ends a fully iterated result set. rows.Next also returns false when
+// reading fails, so a total built without this check may be silently partial.
+func closeRows(rows *sql.Rows) error {
+	return errors.Join(rows.Err(), rows.Close())
 }
 
 func decs(d decimal.Decimal) string { return d.String() }
-
-func moneyDec(m moneyAmount) decimal.Decimal { return dec(m.Amount) }
-
-type moneyAmount struct {
-	Amount   string `json:"amount"`
-	Currency string `json:"currency"`
-}
-
-func parseTime(s string) time.Time {
-	if s == "" {
-		return time.Time{}
-	}
-	t, err := time.Parse(time.RFC3339Nano, s)
-	if err != nil {
-		return time.Time{}
-	}
-	return t
-}
 
 func fmtTime(t time.Time) string {
 	if t.IsZero() {
@@ -320,6 +318,15 @@ func (e *AppError) Error() string { return e.Message }
 
 func Err(code, msg string, status int) *AppError {
 	return &AppError{Code: code, Message: msg, Status: status}
+}
+
+// NotFoundAs gives a missing row the message the user should see. Any other
+// failure stays what it is: a broken database is not "not found".
+func NotFoundAs(err error, missing *AppError) error {
+	if errors.Is(err, ErrNotFound) {
+		return missing
+	}
+	return err
 }
 
 // NextAuditSeqTx returns a persistent monotonic sequence within the caller's

@@ -12,19 +12,6 @@ type IdempotencyRecord struct {
 	RequestHash  string
 }
 
-func (s *Store) Idempotency(ctx context.Context, userID, key string) (IdempotencyRecord, bool, error) {
-	var r IdempotencyRecord
-	err := s.DB.QueryRowContext(ctx, `SELECT status,response_body,request_hash FROM idempotency_keys WHERE user_id=? AND key=?`, userID, key).
-		Scan(&r.Status, &r.ResponseBody, &r.RequestHash)
-	if errors.Is(err, sql.ErrNoRows) {
-		return IdempotencyRecord{}, false, nil
-	}
-	if err != nil {
-		return IdempotencyRecord{}, false, err
-	}
-	return r, true, nil
-}
-
 func (s *Store) SaveIdempotency(ctx context.Context, userID, key, method, path, hash string, status int, body string) error {
 	_, err := s.DB.ExecContext(ctx, `INSERT INTO idempotency_keys(user_id,key,method,path,request_hash,status,response_body,created_at)
 		VALUES(?,?,?,?,?,?,?,?)
@@ -32,9 +19,17 @@ func (s *Store) SaveIdempotency(ctx context.Context, userID, key, method, path, 
 	return err
 }
 
+func (s *Store) Idempotency(ctx context.Context, userID, key string) (IdempotencyRecord, bool, error) {
+	return s.idempotency(ctx, s.DB, userID, key)
+}
+
 func (s *Store) IdempotencyTx(ctx context.Context, tx *sql.Tx, userID, key string) (IdempotencyRecord, bool, error) {
+	return s.idempotency(ctx, tx, userID, key)
+}
+
+func (s *Store) idempotency(ctx context.Context, q querier, userID, key string) (IdempotencyRecord, bool, error) {
 	var r IdempotencyRecord
-	err := tx.QueryRowContext(ctx, `SELECT status,response_body,request_hash FROM idempotency_keys WHERE user_id=? AND key=?`, userID, key).
+	err := q.QueryRowContext(ctx, `SELECT status,response_body,request_hash FROM idempotency_keys WHERE user_id=? AND key=?`, userID, key).
 		Scan(&r.Status, &r.ResponseBody, &r.RequestHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return IdempotencyRecord{}, false, nil

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/shopspring/decimal"
+	"kabu-sim/internal/domain/money"
 )
 
 type Alert struct {
@@ -39,13 +40,13 @@ func (s *Store) CreateAlert(ctx context.Context, userID, instrumentID, symbol, c
 	if condition != "ABOVE" && condition != "BELOW" {
 		return Alert{}, Err("VALIDATION", "アラートの条件を選んでください", 400)
 	}
-	d := dec(price)
-	if !d.IsPositive() {
+	d, err := money.ParseNumber(price)
+	if err != nil || !d.IsPositive() {
 		return Alert{}, Err("VALIDATION", "アラート価格は0より大きい値にしてください", 400)
 	}
 	now := s.now()
 	a := Alert{ID: NewID("alr"), UserID: userID, InstrumentID: instrumentID, Symbol: symbol, Condition: condition, Price: d, PriceS: d.String(), Enabled: true, CreatedAt: now}
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO alerts(id,user_id,instrument_id,symbol,condition,price,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,1,?,?)`,
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO alerts(id,user_id,instrument_id,symbol,condition,price,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,1,?,?)`,
 		a.ID, userID, instrumentID, symbol, condition, d.String(), fmtTime(now), fmtTime(now))
 	return a, err
 }
@@ -60,17 +61,16 @@ func (s *Store) Alerts(ctx context.Context, userID string) ([]Alert, error) {
 	out := []Alert{}
 	for rows.Next() {
 		var a Alert
-		var price, last, created string
+		var last string
+		var price decColumn
+		var created timeColumn
 		var enabled int
-		var trig sql.NullString
+		var trig timeColumn
 		if err := rows.Scan(&a.ID, &a.UserID, &a.InstrumentID, &a.Symbol, &a.Condition, &price, &enabled, &trig, &last, &created); err != nil {
 			return nil, err
 		}
-		a.Price, a.PriceS, a.Enabled, a.LastPrice, a.CreatedAt = dec(price), price, enabled == 1, last, parseTime(created)
-		if trig.Valid {
-			t := parseTime(trig.String)
-			a.TriggeredAt = &t
-		}
+		a.Price, a.PriceS, a.Enabled, a.LastPrice, a.CreatedAt = dec(price), price.text, enabled == 1, last, parseTime(created)
+		a.TriggeredAt = trig.ptr()
 		out = append(out, a)
 	}
 	return out, rows.Err()
@@ -98,13 +98,15 @@ func (s *Store) ActiveAlertsForInstrument(ctx context.Context, instrumentID stri
 	out := []Alert{}
 	for rows.Next() {
 		var a Alert
-		var price, last, created string
+		var last string
+		var price decColumn
+		var created timeColumn
 		var enabled int
-		var trig sql.NullString
+		var trig timeColumn
 		if err := rows.Scan(&a.ID, &a.UserID, &a.InstrumentID, &a.Symbol, &a.Condition, &price, &enabled, &trig, &last, &created); err != nil {
 			return nil, err
 		}
-		a.Price, a.PriceS, a.Enabled, a.LastPrice, a.CreatedAt = dec(price), price, enabled == 1, last, parseTime(created)
+		a.Price, a.PriceS, a.Enabled, a.LastPrice, a.CreatedAt = dec(price), price.text, enabled == 1, last, parseTime(created)
 		out = append(out, a)
 	}
 	return out, rows.Err()
@@ -168,18 +170,16 @@ func (s *Store) NotificationsPage(ctx context.Context, userID string, before tim
 	out := []Notification{}
 	for rows.Next() {
 		var n Notification
-		var data, created string
-		var read sql.NullString
+		var data string
+		var created timeColumn
+		var read timeColumn
 		if err := rows.Scan(&n.ID, &n.UserID, &n.Kind, &n.Title, &n.Body, &data, &read, &created); err != nil {
 			return nil, err
 		}
 		n.Data = map[string]any{}
 		_ = unmarshalJSON(data, &n.Data)
 		n.CreatedAt = parseTime(created)
-		if read.Valid {
-			t := parseTime(read.String)
-			n.ReadAt = &t
-		}
+		n.ReadAt = read.ptr()
 		out = append(out, n)
 	}
 	return out, rows.Err()

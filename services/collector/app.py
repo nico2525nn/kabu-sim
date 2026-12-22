@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import os
 import threading
@@ -36,16 +37,22 @@ try:
 except Exception:  # pragma: no cover - version guard
     AsyncWebSocket = None  # type: ignore
 
+log = logging.getLogger("uvicorn.error")
+
 COLLECTOR_VERSION = "1.0.0"
 PROVIDER = "yahoo/yfinance"
 YF_VERSION = getattr(yf, "__version__", "unknown")
-TOKEN = os.environ.get("COLLECTOR_TOKEN", "dev-internal-token")
+TOKEN = os.environ.get("COLLECTOR_TOKEN", "").strip()
+if TOKEN in ("", "dev-internal-token", "change-me-internal-token"):
+    # The two names are published examples, so they protect nothing.
+    raise RuntimeError("COLLECTOR_TOKEN must be set to a secret of your own (openssl rand -hex 32)")
 MAX_WORKERS = max(1, int(os.environ.get("COLLECTOR_CONCURRENCY", "4")))
 RATE_PER_SECOND = max(1.0, float(os.environ.get("COLLECTOR_RATE_PER_SECOND", "8")))
 QUOTE_TTL = max(1.0, float(os.environ.get("COLLECTOR_QUOTE_TTL", "3")))
 STREAM_LAST_DELIVERY_AT: str | None = None
 STREAM_LAST_SYMBOL = ""
 STREAM_DELIVERIES = 0
+PARTIAL_TTL = 300
 CACHE_MAX = max(100, int(os.environ.get("COLLECTOR_CACHE_MAX", "4000")))
 
 app = FastAPI(title="kabu-sim collector", version=COLLECTOR_VERSION, docs_url=None, redoc_url=None)
@@ -180,8 +187,6 @@ async def _call_async(fn, *args, **kwargs):
 
 
 def _auth(token: str | None) -> None:
-    if not TOKEN:
-        return
     if token != TOKEN:
         raise HTTPException(status_code=401, detail="invalid internal token")
 
@@ -276,8 +281,8 @@ def _fetch_quote(symbol: str) -> tuple[dict[str, Any] | None, dict[str, Any] | N
                     quote["providerTime"] = quote["marketTime"]
                     quote["price"] = _num(hist["Close"].iloc[-1]) or quote["price"]
                     quote["volume"] = _intstr(hist["Volume"].iloc[-1]) if "Volume" in hist else quote["volume"]
-            except Exception:
-                pass
+            except Exception as exc:
+                log.warning("quote fallback %s: %s", symbol, exc)
         if quote["price"] == "0" or not quote["marketTime"]:
             raise RuntimeError("provider did not return a timestamped positive price")
         cache.put(f"quote:{symbol}", quote, QUOTE_TTL)
@@ -440,9 +445,10 @@ async def bars(
                     ], "quarantined": 0}
         info = {}
         try:
-            info = await _call_async(lambda: t.info)
-        except Exception:
-            pass
+            info = await _call_async(lambda: t.info) or {}
+        except Exception as exc:
+            # The listing suffix still determines the currency below.
+            log.warning("info %s: %s", symbol, exc)
         currency = info.get("currency") or ("JPY" if symbol.endswith(".T") else "USD")
         out = []
         for idx, row in df.iterrows():
@@ -522,6 +528,7 @@ async def events(
         return cached
     earnings: list[dict[str, Any]] = []
     dividends: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
     try:
         t = yf.Ticker(symbol)
         try:
@@ -537,20 +544,21 @@ async def events(
                 if exd:
                     dividends.append({"exDate": _safe(exd), "paymentDate": _safe(cal.get("Dividend Date") or cal.get("DividendDate")),
                                       "amount": None, "type": "DIVIDEND_SCHEDULE", "source": PROVIDER})
-        except Exception:
-            pass
+        except Exception as exc:
+            errors.append({"symbol": symbol, "code": "CALENDAR_FAILED", "message": str(exc)[:300]})
         try:
             div = await _call_async(lambda: t.dividends)
             if div is not None and len(div) > 0:
                 for idx, amount in div.tail(12).items():
                     dividends.append({"exDate": _iso_index(idx), "paymentDate": None, "amount": _num(amount),
                                       "type": "DIVIDEND_HISTORY", "source": PROVIDER})
-        except Exception:
-            pass
+        except Exception as exc:
+            errors.append({"symbol": symbol, "code": "DIVIDENDS_FAILED", "message": str(exc)[:300]})
         result = {"symbol": symbol, "earnings": earnings, "dividends": dividends,
                   "provider": PROVIDER, "fetchedAt": _now(),
-                  "note": "Dividend payment dates may be unknown; schedules never create cash."}
-        cache.put(key, result, 21600)
+                  "note": "Dividend payment dates may be unknown; schedules never create cash.", "errors": errors}
+        # A partial answer must not stand in for "no events" for hours.
+        cache.put(key, result, PARTIAL_TTL if errors else 21600)
         return result
     except Exception as exc:
         return {"symbol": symbol, "earnings": [], "dividends": [], "provider": PROVIDER,
@@ -696,8 +704,8 @@ async def stream(
                         STREAM_LAST_SYMBOL = str(msg.get("id") or "")
                         STREAM_DELIVERIES += 1
                         await queue.put({"type": "quote", "symbol": msg.get("id"), "data": _safe(msg), "receivedAt": _now()})
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.warning("stream message dropped: %s", exc)
 
             listen_task: asyncio.Task | None = None
             try:
@@ -758,9 +766,10 @@ async def corporate_actions(
         t = yf.Ticker(symbol)
         info = {}
         try:
-            info = await _call_async(lambda: t.info)
-        except Exception:
-            pass
+            info = await _call_async(lambda: t.info) or {}
+        except Exception as exc:
+            # The listing suffix still determines the currency below.
+            log.warning("info %s: %s", symbol, exc)
         currency = info.get("currency") or ("JPY" if symbol.endswith(".T") else "USD")
         splits = await _call_async(lambda: t.splits)
         if splits is not None:
@@ -768,16 +777,17 @@ async def corporate_actions(
                 try:
                     actions.append({"type": "SPLIT", "exDate": _iso_index(idx)[:10], "ratio": _num(ratio) or "1",
                                     "source": PROVIDER, "currency": currency})
-                except Exception:
-                    continue
+                except Exception as exc:
+                    log.warning("split row %s: %s", symbol, exc)
+        partial = False
         dividends = await _call_async(lambda: t.dividends)
         if dividends is not None:
             for idx, amount in dividends.tail(30).items():
                 try:
                     actions.append({"type": "DIVIDEND", "exDate": _iso_index(idx)[:10], "amount": _num(amount) or "0",
                                     "currency": currency, "source": PROVIDER, "payDate": None})
-                except Exception:
-                    continue
+                except Exception as exc:
+                    log.warning("dividend row %s: %s", symbol, exc)
         try:
             cal = await _call_async(lambda: t.calendar)
             if isinstance(cal, dict):
@@ -786,10 +796,12 @@ async def corporate_actions(
                 if exd:
                     actions.append({"type": "DIVIDEND", "exDate": _safe(exd), "amount": None,
                                     "payDate": _safe(pay) if pay else None, "currency": currency, "source": PROVIDER})
-        except Exception:
-            pass
+        except Exception as exc:
+            # Splits and past dividends stay usable; only the payment date is missing.
+            partial = True
+            log.warning("dividend calendar %s: %s", symbol, exc)
         result = {"symbol": symbol, "actions": actions, "provider": PROVIDER, "fetchedAt": _now(), "errors": []}
-        cache.put(key, result, 21600)
+        cache.put(key, result, PARTIAL_TTL if partial else 21600)
         return result
     except Exception as exc:
         return {"symbol": symbol, "actions": [], "provider": PROVIDER, "fetchedAt": _now(),

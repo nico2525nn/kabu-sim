@@ -118,9 +118,8 @@ type Reservation struct {
 
 func scanOrder(row interface{ Scan(...any) error }) (Order, error) {
 	var o Order
-	var qty, amt, filled, limit, stop, tp, sl, rca, rq string
-	var valid, activated, triggered, expires sql.NullString
-	var created, accepted, updated string
+	var qty, amt, filled, limit, stop, tp, sl, rca, rq decColumn
+	var created, accepted, updated, valid, activated, triggered, expires timeColumn
 	err := row.Scan(&o.ID, &o.AccountID, &o.InstrumentID, &o.Symbol, &o.Name, &o.Market, &o.Currency, &o.Side, &o.Product, &o.Effect, &o.Type,
 		&qty, &amt, &filled, &limit, &stop, &tp, &sl, &o.Status, &o.TIF, &valid, &o.Mode, &o.SettlementCurrency, &o.Memo, &o.OCOGroup, &o.ParentID,
 		&o.ExitKind, &o.MarginPositionID, &rca, &o.ReservedCashCurrency, &rq, &o.RuleProfile, &o.RuleVersion, &o.Determination, &o.RejectReason,
@@ -130,25 +129,13 @@ func scanOrder(row interface{ Scan(...any) error }) (Order, error) {
 	}
 	o.Quantity, o.AmountJPY, o.FilledQuantity, o.LimitPrice, o.StopPrice = dec(qty), dec(amt), dec(filled), dec(limit), dec(stop)
 	o.TakeProfitPrice, o.StopLossPrice, o.ReservedCashAmount, o.ReservedQuantity = dec(tp), dec(sl), dec(rca), dec(rq)
-	o.QuantityS, o.AmountJPYS, o.FilledQuantityS, o.LimitPriceS, o.StopPriceS = qty, amt, filled, limit, stop
-	o.TakeProfitPriceS, o.StopLossPriceS, o.ReservedCashAmountS, o.ReservedQuantityS = tp, sl, rca, rq
+	o.QuantityS, o.AmountJPYS, o.FilledQuantityS, o.LimitPriceS, o.StopPriceS = qty.text, amt.text, filled.text, limit.text, stop.text
+	o.TakeProfitPriceS, o.StopLossPriceS, o.ReservedCashAmountS, o.ReservedQuantityS = tp.text, sl.text, rca.text, rq.text
 	o.CreatedAt, o.AcceptedAt, o.UpdatedAt = parseTime(created), parseTime(accepted), parseTime(updated)
-	if valid.Valid {
-		t := parseTime(valid.String)
-		o.ValidUntil = &t
-	}
-	if activated.Valid {
-		t := parseTime(activated.String)
-		o.ActivatedAt = &t
-	}
-	if triggered.Valid {
-		t := parseTime(triggered.String)
-		o.TriggeredAt = &t
-	}
-	if expires.Valid {
-		t := parseTime(expires.String)
-		o.ExpiresAt = &t
-	}
+	o.ValidUntil = valid.ptr()
+	o.ActivatedAt = activated.ptr()
+	o.TriggeredAt = triggered.ptr()
+	o.ExpiresAt = expires.ptr()
 	return o, nil
 }
 
@@ -202,15 +189,15 @@ func (s *Store) AddOrderEventTx(ctx context.Context, tx *sql.Tx, orderID, kind, 
 }
 
 func (s *Store) Order(ctx context.Context, id string) (Order, error) {
-	o, err := scanOrder(s.DB.QueryRowContext(ctx, `SELECT `+orderCols+` FROM orders WHERE id=?`, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return Order{}, ErrNotFound
-	}
-	return o, err
+	return s.order(ctx, s.DB, id)
 }
 
 func (s *Store) OrderTx(ctx context.Context, tx *sql.Tx, id string) (Order, error) {
-	o, err := scanOrder(tx.QueryRowContext(ctx, `SELECT `+orderCols+` FROM orders WHERE id=?`, id))
+	return s.order(ctx, tx, id)
+}
+
+func (s *Store) order(ctx context.Context, q querier, id string) (Order, error) {
+	o, err := scanOrder(q.QueryRowContext(ctx, `SELECT `+orderCols+` FROM orders WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Order{}, ErrNotFound
 	}
@@ -504,13 +491,14 @@ func (s *Store) Fills(ctx context.Context, accountID, orderID string, limit int)
 	out := []Fill{}
 	for rows.Next() {
 		var f Fill
-		var qty, price, fx, fee, feey, sec, settled, qt, mt, at string
+		var qty, price, fx, fee, feey, sec, settled decColumn
+		var qt, mt, at timeColumn
 		if err := rows.Scan(&f.ID, &f.OrderID, &f.AccountID, &f.InstrumentID, &f.Symbol, &f.Side, &f.Product, &f.Effect, &qty, &price, &f.Currency, &fx,
 			&fee, &feey, &sec, &f.SettlementCurrency, &settled, &f.SettledAmount, &f.PriceBasis, &qt, &mt, &f.Determination, &at, &f.MarginPositionID); err != nil {
 			return nil, err
 		}
 		f.Quantity, f.Price, f.FXRate, f.FeeNative, f.FeeJPY, f.SECFeeNative, f.SettledAmountJPY = dec(qty), dec(price), dec(fx), dec(fee), dec(feey), dec(sec), dec(settled)
-		f.QuantityS, f.PriceS, f.FXRateS, f.FeeNativeS, f.FeeJPYS, f.SECFeeNativeS, f.SettledAmountJPYS = qty, price, fx, fee, feey, sec, settled
+		f.QuantityS, f.PriceS, f.FXRateS, f.FeeNativeS, f.FeeJPYS, f.SECFeeNativeS, f.SettledAmountJPYS = qty.text, price.text, fx.text, fee.text, feey.text, sec.text, settled.text
 		f.QuoteTime, f.MarketTime, f.FilledAt = parseTime(qt), parseTime(mt), parseTime(at)
 		out = append(out, f)
 	}
@@ -547,7 +535,7 @@ func (s *Store) ReservedCashTx(ctx context.Context, tx *sql.Tx, accountID string
 	defer rows.Close()
 	total := decimal.Zero
 	for rows.Next() {
-		var a string
+		var a decColumn
 		if err := rows.Scan(&a); err != nil {
 			return decimal.Zero, err
 		}
@@ -564,7 +552,7 @@ func (s *Store) ReservedSharesTx(ctx context.Context, tx *sql.Tx, accountID, ins
 	defer rows.Close()
 	total := decimal.Zero
 	for rows.Next() {
-		var q string
+		var q decColumn
 		if err := rows.Scan(&q); err != nil {
 			return decimal.Zero, err
 		}
@@ -581,7 +569,7 @@ func (s *Store) ReservedPositionTx(ctx context.Context, tx *sql.Tx, positionID s
 	defer rows.Close()
 	total := decimal.Zero
 	for rows.Next() {
-		var q string
+		var q decColumn
 		if err := rows.Scan(&q); err != nil {
 			return decimal.Zero, err
 		}
@@ -603,7 +591,7 @@ func (s *Store) AvailableCashTx(ctx context.Context, tx *sql.Tx, accountID strin
 }
 
 func (s *Store) AvailableHoldingTx(ctx context.Context, tx *sql.Tx, accountID, instrumentID string) (decimal.Decimal, error) {
-	var qty string
+	var qty decColumn
 	err := tx.QueryRowContext(ctx, `SELECT quantity FROM holdings WHERE account_id=? AND instrument_id=?`, accountID, instrumentID).Scan(&qty)
 	if errors.Is(err, sql.ErrNoRows) {
 		return decimal.Zero, nil
@@ -668,38 +656,10 @@ func (s *Store) AvailableMarginPosition(ctx context.Context, positionID string) 
 	return out, err
 }
 
-func (s *Store) MarginPositionTx(ctx context.Context, tx *sql.Tx, id string) (MarginPosition, error) { // Reuse the row scanner by querying a single row.
-	rows, err := tx.QueryContext(ctx, `SELECT id,account_id,instrument_id,symbol,name,market,currency,side,quantity,entry_price,fx_rate_open,deposit_jpy,
-		accrued_interest_jpy,accrued_borrow_jpy,realized_pnl_jpy,transferred_value_jpy,transfer_count,status,opened_at,original_opened_at,
-		closed_at,close_price,close_fx,close_reason,rule_profile,rule_version FROM margin_positions WHERE id=?`, id)
-	if err != nil {
-		return MarginPosition{}, err
-	}
-	defer rows.Close()
-	if !rows.Next() {
+func (s *Store) MarginPositionTx(ctx context.Context, tx *sql.Tx, id string) (MarginPosition, error) {
+	p, err := scanMarginPosition(tx.QueryRowContext(ctx, `SELECT `+marginPositionCols+` FROM margin_positions WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
 		return MarginPosition{}, ErrNotFound
 	}
-	var p MarginPosition
-	var qty, entry, fx, dep, ai, ab, rp, tv, opened, original string
-	var closed, closePrice, closeFX sql.NullString
-	if err := rows.Scan(&p.ID, &p.AccountID, &p.InstrumentID, &p.Symbol, &p.Name, &p.Market, &p.Currency, &p.Side, &qty, &entry, &fx, &dep,
-		&ai, &ab, &rp, &tv, &p.TransferCount, &p.Status, &opened, &original, &closed, &closePrice, &closeFX, &p.CloseReason, &p.RuleProfile, &p.RuleVersion); err != nil {
-		return MarginPosition{}, err
-	}
-	p.Quantity, p.EntryPrice, p.FXRateOpen, p.DepositJPY = dec(qty), dec(entry), dec(fx), dec(dep)
-	p.AccruedInterestJPY, p.AccruedBorrowJPY, p.RealizedPNLJPY, p.TransferredValueJPY = dec(ai), dec(ab), dec(rp), dec(tv)
-	p.QuantityS, p.EntryPriceS, p.FXRateOpenS, p.DepositJPYS = qty, entry, fx, dep
-	p.AccruedInterestJPYS, p.AccruedBorrowJPYS, p.RealizedPNLJPYS, p.TransferredValueJPYS = ai, ab, rp, tv
-	p.OpenedAt, p.OriginalOpenedAt = parseTime(opened), parseTime(original)
-	if closePrice.Valid {
-		p.ClosePrice, p.ClosePriceS = dec(closePrice.String), closePrice.String
-	}
-	if closeFX.Valid {
-		p.CloseFX = dec(closeFX.String)
-	}
-	if closed.Valid {
-		t := parseTime(closed.String)
-		p.ClosedAt = &t
-	}
-	return p, rows.Err()
+	return p, err
 }

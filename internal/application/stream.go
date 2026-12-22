@@ -36,7 +36,12 @@ func (s *Service) RunQuoteStream(ctx context.Context) {
 		if over {
 			slog.Warn("stream subscription overcapacity", "total", total)
 		}
-		instruments, _ := s.Store.InstrumentsByIDs(ctx, ids)
+		instruments, err := s.Store.InstrumentsByIDs(ctx, ids)
+		if err != nil {
+			slog.Warn("stream instruments", "error", err)
+			time.Sleep(backoff)
+			continue
+		}
 		symbols := []string{"USDJPY=X"}
 		for _, id := range ids {
 			if in, ok := instruments[id]; ok && in.ProviderSymbol != "" && len(symbols) < streamSymbolLimit {
@@ -59,7 +64,10 @@ func (s *Service) RunQuoteStream(ctx context.Context) {
 					if e != nil {
 						continue
 					}
-					nins, _ := s.Store.InstrumentsByIDs(streamCtx, nids)
+					nins, e := s.Store.InstrumentsByIDs(streamCtx, nids)
+					if e != nil {
+						continue
+					}
 					ns := []string{"USDJPY=X"}
 					for _, id := range nids {
 						if in, ok := nins[id]; ok && in.ProviderSymbol != "" && len(ns) < streamSymbolLimit {
@@ -139,8 +147,11 @@ func (s *Service) applyStreamFrame(ctx context.Context, f marketprovider.StreamF
 		return nil
 	}
 	in, err := s.Store.InstrumentByProvider(ctx, symbol)
-	if err != nil {
+	if errors.Is(err, storage.ErrNotFound) {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	feedCurrency := ""
 	if raw, ok := f.Data["currency"].(string); ok {
@@ -158,7 +169,12 @@ func (s *Service) applyStreamFrame(ctx context.Context, f marketprovider.StreamF
 	} else if feedCurrency != "" && feedCurrency != strings.ToUpper(string(in.Currency)) {
 		return fmt.Errorf("stream quote currency %s does not match instrument %s", feedCurrency, in.Currency)
 	}
-	existing, _ := s.Store.Quote(ctx, in.ID)
+	// The stream carries only the price. Without the stored day range the row
+	// would be overwritten with zeros, so only a first quote may lack it.
+	existing, err := s.Store.Quote(ctx, in.ID)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return err
+	}
 	q := storage.Quote{InstrumentID: in.ID, Price: price, Currency: in.Currency, PreviousClose: existing.PreviousClose,
 		DayHigh: existing.DayHigh, DayLow: existing.DayLow, Volume: existing.Volume, MarketTime: mt, ProviderTime: mt,
 		ReceivedAt: received, Source: "collector-stream", PriceBasis: "TRADED", MarketState: existing.MarketState, Stale: false}

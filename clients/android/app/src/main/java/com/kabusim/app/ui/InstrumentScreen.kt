@@ -115,7 +115,9 @@ private fun InstrumentContent(vm: AppViewModel, id: String, nav: NavController, 
     var error by remember { mutableStateOf<String?>(null) }
     var alerts by remember { mutableStateOf<List<Alert>>(emptyList()) }
     var alertError by remember { mutableStateOf<String?>(null) }
+    var detailError by remember { mutableStateOf(false) }
     var alertSaveError by remember { mutableStateOf<String?>(null) }
+    var alertAttempt by remember { mutableStateOf<Pair<List<String>, String>?>(null) }
     var alertsOpen by remember { mutableStateOf(false) }
     var alertPrice by remember { mutableStateOf("") }
     var alertAbove by remember { mutableStateOf(true) }
@@ -165,10 +167,12 @@ private fun InstrumentContent(vm: AppViewModel, id: String, nav: NavController, 
         alertSaveError = null
         if (alertPrice.isBlank()) alertPrice = quote?.price ?: ""
         scope.launch {
-            runCatching { AppGraph.api.account(a.id) }.onSuccess { if (g == privateGeneration) detail = it }
+            runCatching { AppGraph.api.account(a.id) }
+                .onSuccess { if (g == privateGeneration) { detail = it; detailError = false } }
+                .onFailure { if (g == privateGeneration) detailError = true }
             runCatching { AppGraph.api.alerts() }.onSuccess {
                 if (g == privateGeneration) alerts = it.alerts.filter { a2 -> a2.instrumentId == id }
-            }
+            }.onFailure { if (g == privateGeneration) alertError = "価格アラートを取得できません" }
         }
     }
     LaunchedEffect(id) { loadPublicInstrument() }
@@ -280,9 +284,14 @@ private fun InstrumentContent(vm: AppViewModel, id: String, nav: NavController, 
         if (alertBusy || numeric(alertPrice).signum() <= 0) return
         alertBusy = true
         alertSaveError = null
+        // The same input after a lost response is the same request, not a second alert.
+        val input = listOf(id, if (alertAbove) "ABOVE" else "BELOW", alertPrice)
+        val attempt = alertAttempt?.takeIf { it.first == input } ?: (input to ApiClient.idem())
+        alertAttempt = attempt
         scope.launch {
             try {
-                alerts = alerts + AppGraph.api.createAlert(id, if (alertAbove) "ABOVE" else "BELOW", alertPrice)
+                alerts = alerts + AppGraph.api.createAlert(input[0], input[1], input[2], key = attempt.second)
+                alertAttempt = null
                 alertsOpen = false
                 alertError = null
             } catch (e: CancellationException) {
@@ -430,6 +439,13 @@ private fun InstrumentContent(vm: AppViewModel, id: String, nav: NavController, 
                     }
                 }
                 if (prefsUnsaved && prefsError == null) QuietButton("設定を再保存") { savePrefs(prefs) }
+            }
+        }
+        // Without this a failed read looks like "nothing held".
+        if (detailError) item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("保有を取得できません", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                QuietButton("再試行") { loadPrivateAccount(reset = false) }
             }
         }
         if (holding != null) item {

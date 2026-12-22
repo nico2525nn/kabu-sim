@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -28,14 +29,16 @@ func (s *Service) RefreshCorporateActions(ctx context.Context) error {
 	}
 	for _, id := range ids {
 		in, err := s.Store.Instrument(ctx, id)
-		if err != nil || in.ProviderSymbol == "" {
+		if err != nil {
+			slog.Warn("corporate actions instrument", "instrument", id, "error", err)
+			continue
+		}
+		if in.ProviderSymbol == "" {
 			continue
 		}
 		resp, err := s.Collector.CorporateActions(ctx, in.ProviderSymbol)
 		if err != nil || len(resp.Errors) > 0 {
-			if err != nil {
-				slog.Warn("corporate actions provider", "symbol", in.LocalSymbol, "error", err)
-			}
+			slog.Warn("corporate actions provider", "symbol", in.LocalSymbol, "error", err, "provider", resp.Errors)
 			continue
 		}
 		type divGroup struct {
@@ -65,6 +68,7 @@ func (s *Service) RefreshCorporateActions(ctx context.Context) error {
 				ex = ex[:10]
 			}
 			if _, err := time.Parse("2006-01-02", ex); err != nil {
+				slog.Warn("corporate action skipped", "instrument", id, "type", item.Type, "error", err)
 				continue
 			}
 			pay := strings.TrimSpace(item.PayDate)
@@ -82,7 +86,10 @@ func (s *Service) RefreshCorporateActions(ctx context.Context) error {
 			}
 			switch item.Type {
 			case "SPLIT":
-				ratio := dec(item.Ratio)
+				ratio, err := money.ParseNumber(item.Ratio)
+				if err != nil {
+					slog.Warn("corporate action skipped", "instrument", id, "type", item.Type, "date", ex, "error", err)
+				}
 				if !ratio.IsPositive() {
 					continue
 				}
@@ -92,7 +99,11 @@ func (s *Service) RefreshCorporateActions(ctx context.Context) error {
 				}
 				rows[key] = &actionRow{key: key, actionType: "SPLIT", ex: ex, ratio: ratio, currency: currency, payload: []marketprovider.CorporateActionItem{item}}
 			case "DIVIDEND":
-				cash := dec(item.Amount)
+				cash, err := money.ParseNumber(item.Amount)
+				if err != nil {
+					slog.Warn("corporate action skipped", "instrument", id, "type", item.Type, "date", ex, "error", err)
+					continue
+				}
 				if item.ID == "" {
 					// Exact duplicate provider rows without an id are one
 					// canonical payment. Distinct amounts (regular+special)
@@ -189,11 +200,17 @@ func (s *Service) ApplyCorporateActions(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var failed error
 	for _, a := range actions {
-		users, _ := s.Store.UserIDsHoldingInstrument(ctx, a.InstrumentID)
-		n, err := s.Store.ApplyCorporateAction(ctx, a.ID)
+		users, err := s.Store.UserIDsHoldingInstrument(ctx, a.InstrumentID)
 		if err != nil {
 			return err
+		}
+		n, err := s.Store.ApplyCorporateAction(ctx, a.ID)
+		if err != nil {
+			// It is retried next time; the actions behind it must not wait.
+			failed = errors.Join(failed, fmt.Errorf("corporate action %s: %w", a.ID, err))
+			continue
 		}
 		if n > 0 {
 			for _, uid := range users {
@@ -201,5 +218,5 @@ func (s *Service) ApplyCorporateActions(ctx context.Context) error {
 			}
 		}
 	}
-	return nil
+	return failed
 }

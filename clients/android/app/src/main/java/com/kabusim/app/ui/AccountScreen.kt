@@ -67,6 +67,7 @@ import com.kabusim.app.data.OperationJournal
 import com.kabusim.app.data.OperationRetry
 import com.kabusim.app.data.OrderInput
 import com.google.gson.Gson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 
@@ -100,6 +101,7 @@ fun AccountScreen(vm: AppViewModel, id: String, nav: NavController, ordersRevisi
     var remainderInstrument by remember { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
     var recentOrders by remember { mutableStateOf<List<com.kabusim.app.data.Order>>(emptyList()) }
+    var recentOrdersError by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun load() {
@@ -130,7 +132,12 @@ fun AccountScreen(vm: AppViewModel, id: String, nav: NavController, ordersRevisi
     LaunchedEffect(id) { vm.select(id); detail = null; error = null }
     LaunchedEffect(id, summary) { load() }
     LaunchedEffect(id, ordersRevision) {
-        runCatching { AppGraph.api.orders(id, limit = 3) }.onSuccess { recentOrders = it.orders.take(3) }.onFailure { recentOrders = emptyList() }
+        runCatching { AppGraph.api.orders(id, limit = 3) }
+            .onSuccess { recentOrders = it.orders.take(3); recentOrdersError = false }
+            .onFailure { e ->
+                if (e is CancellationException) throw e
+                recentOrders = emptyList(); recentOrdersError = true
+            }
     }
 
     LaunchedEffect(id, detail?.version) {
@@ -284,14 +291,15 @@ fun AccountScreen(vm: AppViewModel, id: String, nav: NavController, ordersRevisi
                     ) { p -> Text(p.name.ifBlank { p.symbol }, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
                 }
             }
-            if (recentOrders.isNotEmpty()) {
+            if (recentOrders.isNotEmpty() || recentOrdersError) {
                 item {
                     Row(Modifier.fillMaxWidth().padding(top = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
                         Text("最近の注文", style = MaterialTheme.typography.titleMediumEmphasized, modifier = Modifier.weight(1f))
                         TextButton({ nav.navigate("orders") }) { Text("すべて") }
                     }
                 }
-                item {
+                if (recentOrdersError) item { Text("最近の注文を取得できません", style = MaterialTheme.typography.bodySmall) }
+                else item {
                     GroupedList(
                         recentOrders,
                         onClick = { order -> nav.navigate("order/${order.id}") },

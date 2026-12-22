@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"sort"
 	"time"
 
@@ -35,7 +36,11 @@ func (s *Store) UpsertCorporateAction(ctx context.Context, a CorporateAction) (C
 	if a.ActionKey == "" {
 		return CorporateAction{}, Err("VALIDATION", "corporate action key is required", 400)
 	}
-	if existing, err := s.corporateActionByKey(ctx, a.ActionKey); err == nil && existing.AppliedAt != nil {
+	existing, err := s.corporateActionByKey(ctx, a.ActionKey)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return CorporateAction{}, err
+	}
+	if err == nil && existing.AppliedAt != nil {
 		// An applied action is immutable provenance. Exact refreshes are
 		// idempotent; any economic/payload correction is explicitly rejected
 		// until a revision/compensating-effect model exists.
@@ -57,7 +62,7 @@ func (s *Store) UpsertCorporateAction(ctx context.Context, a CorporateAction) (C
 	if status == "" {
 		status = "SCHEDULED"
 	}
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO corporate_actions(id,action_key,instrument_id,action_type,ex_date,pay_date,ratio,cash_amount,currency,status,source,provider_version,payload_json,discovered_at)
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO corporate_actions(id,action_key,instrument_id,action_type,ex_date,pay_date,ratio,cash_amount,currency,status,source,provider_version,payload_json,discovered_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(action_key) DO UPDATE SET ex_date=excluded.ex_date,pay_date=excluded.pay_date,ratio=excluded.ratio,cash_amount=excluded.cash_amount,
 		currency=excluded.currency,status=CASE WHEN corporate_actions.applied_at IS NULL THEN excluded.status ELSE corporate_actions.status END,
@@ -72,8 +77,10 @@ func (s *Store) UpsertCorporateAction(ctx context.Context, a CorporateAction) (C
 
 func (s *Store) corporateActionByKey(ctx context.Context, key string) (CorporateAction, error) {
 	var a CorporateAction
-	var pay, applied sql.NullString
-	var ratio, cash, discovered string
+	var pay sql.NullString
+	var applied timeColumn
+	var ratio, cash decColumn
+	var discovered timeColumn
 	err := s.DB.QueryRowContext(ctx, `SELECT id,action_key,instrument_id,action_type,ex_date,pay_date,ratio,cash_amount,currency,status,source,provider_version,payload_json,discovered_at,applied_at
 		FROM corporate_actions WHERE action_key=?`, key).Scan(&a.ID, &a.ActionKey, &a.InstrumentID, &a.ActionType, &a.ExDate, &pay, &ratio, &cash, &a.Currency,
 		&a.Status, &a.Source, &a.ProviderVersion, &a.PayloadJSON, &discovered, &applied)
@@ -84,15 +91,12 @@ func (s *Store) corporateActionByKey(ctx context.Context, key string) (Corporate
 		return CorporateAction{}, err
 	}
 	a.Ratio, a.CashAmount = dec(ratio), dec(cash)
-	a.RatioS, a.CashAmountS = ratio, cash
+	a.RatioS, a.CashAmountS = ratio.text, cash.text
 	a.DiscoveredAt = parseTime(discovered)
 	if pay.Valid {
 		a.PayDate = pay.String
 	}
-	if applied.Valid {
-		t := parseTime(applied.String)
-		a.AppliedAt = &t
-	}
+	a.AppliedAt = applied.ptr()
 	return a, nil
 }
 
@@ -128,19 +132,28 @@ func (s *Store) PendingCorporateActions(ctx context.Context) ([]CorporateAction,
 		rows.Close()
 		return nil, err
 	}
-	rows.Close()
+	if err := closeRows(rows); err != nil {
+		return nil, err
+	}
 	out := []CorporateAction{}
 	now := s.now()
 	for _, id := range ids {
 		a, err := s.CorporateActionByID(ctx, id)
+		var effective time.Time
+		if err == nil {
+			effective, err = s.pendingEffective(ctx, a)
+		}
+		if errors.Is(err, ErrCorrupt) || errors.Is(err, ErrNotFound) {
+			// The others must not wait for this one.
+			slog.Error("corporate action cannot be applied", "action", id, "error", err)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		effective, err := s.pendingEffective(ctx, a)
-		if err != nil || now.Before(effective) {
-			continue
+		if !now.Before(effective) {
+			out = append(out, a)
 		}
-		out = append(out, a)
 	}
 	return out, nil
 }
@@ -167,7 +180,8 @@ func (s *Store) ApplyCorporateAction(ctx context.Context, id string) (int, error
 	applied := 0
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		var a CorporateAction
-		var pay, ratio, cash, discovered, appliedAt sql.NullString
+		var pay, discovered, appliedAt sql.NullString
+		var ratio, cash decColumn
 		err := tx.QueryRowContext(ctx, `SELECT id,action_key,instrument_id,action_type,ex_date,pay_date,ratio,cash_amount,currency,status,source,provider_version,payload_json,discovered_at,applied_at
 			FROM corporate_actions WHERE id=?`, id).Scan(&a.ID, &a.ActionKey, &a.InstrumentID, &a.ActionType, &a.ExDate, &pay, &ratio, &cash, &a.Currency,
 			&a.Status, &a.Source, &a.ProviderVersion, &a.PayloadJSON, &discovered, &appliedAt)
@@ -177,8 +191,8 @@ func (s *Store) ApplyCorporateAction(ctx context.Context, id string) (int, error
 		if appliedAt.Valid {
 			return nil
 		}
-		a.Ratio, a.CashAmount = dec(ratio.String), dec(cash.String)
-		a.RatioS, a.CashAmountS = ratio.String, cash.String
+		a.Ratio, a.CashAmount = dec(ratio), dec(cash)
+		a.RatioS, a.CashAmountS = ratio.text, cash.text
 		if pay.Valid {
 			a.PayDate = pay.String
 		}
@@ -281,7 +295,9 @@ func (s *Store) applySplitTx(ctx context.Context, tx *sql.Tx, a CorporateAction)
 		}
 		os = append(os, o)
 	}
-	orows.Close()
+	if err := closeRows(orows); err != nil {
+		return 0, err
+	}
 	for _, o := range os {
 		// Orders accepted after the ex-date already use post-split quantities
 		// and prices. Do not rewrite them or their reservations.
@@ -354,31 +370,25 @@ func (s *Store) dividendEntitlementsTx(ctx context.Context, tx *sql.Tx, a Corpor
 	}
 	events := []dividendSnapshotEvent{}
 
-	rows, err := tx.QueryContext(ctx, `SELECT ex_date,ratio FROM corporate_actions WHERE instrument_id=? AND action_type='SPLIT' ORDER BY ex_date,id`, a.InstrumentID)
+	splits, err := s.splitsTx(ctx, tx, a.InstrumentID)
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var ex, ratio string
-		if err := rows.Scan(&ex, &ratio); err != nil {
-			rows.Close()
-			return nil, err
+	for _, sp := range splits {
+		if !sp.at.After(cutoff) {
+			events = append(events, dividendSnapshotEvent{at: sp.at, priority: 0, kind: "SPLIT", ratio: sp.ratio})
 		}
-		at, err := s.marketLocalStart(in.Market, ex)
-		if err != nil || !dec(ratio).IsPositive() || at.After(cutoff) {
-			continue
-		}
-		events = append(events, dividendSnapshotEvent{at: at, priority: 0, kind: "SPLIT", ratio: dec(ratio)})
 	}
-	rows.Close()
 
-	rows, err = tx.QueryContext(ctx, `SELECT account_id,kind,quantity,created_at FROM holding_movements
+	rows, err := tx.QueryContext(ctx, `SELECT account_id,kind,quantity,created_at FROM holding_movements
 		WHERE instrument_id=? AND kind IN ('BUY','SELL','TRANSFER_IN','TRANSFER_OUT') AND created_at<?`, a.InstrumentID, fmtTime(cutoff))
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var account, kind, qty, created string
+		var account, kind string
+		var qty decColumn
+		var created timeColumn
 		if err := rows.Scan(&account, &kind, &qty, &created); err != nil {
 			rows.Close()
 			return nil, err
@@ -391,7 +401,9 @@ func (s *Store) dividendEntitlementsTx(ctx context.Context, tx *sql.Tx, a Corpor
 		}
 		events = append(events, dividendSnapshotEvent{at: parseTime(created), priority: 2, kind: "SPOT", account: account, quantity: q})
 	}
-	rows.Close()
+	if err := closeRows(rows); err != nil {
+		return nil, err
+	}
 
 	rows, err = tx.QueryContext(ctx, `SELECT account_id,side,quantity,filled_at FROM fills
 		WHERE instrument_id=? AND product='MARGIN' AND filled_at<?`, a.InstrumentID, fmtTime(cutoff))
@@ -399,7 +411,9 @@ func (s *Store) dividendEntitlementsTx(ctx context.Context, tx *sql.Tx, a Corpor
 		return nil, err
 	}
 	for rows.Next() {
-		var account, side, qty, filled string
+		var account, side string
+		var qty decColumn
+		var filled timeColumn
 		if err := rows.Scan(&account, &side, &qty, &filled); err != nil {
 			rows.Close()
 			return nil, err
@@ -410,7 +424,9 @@ func (s *Store) dividendEntitlementsTx(ctx context.Context, tx *sql.Tx, a Corpor
 		}
 		events = append(events, dividendSnapshotEvent{at: parseTime(filled), priority: 3, kind: "MARGIN", account: account, quantity: q})
 	}
-	rows.Close()
+	if err := closeRows(rows); err != nil {
+		return nil, err
+	}
 
 	rows, err = tx.QueryContext(ctx, `SELECT t.from_account_id,t.to_account_id,ti.quantity,t.created_at,mp.side
 		FROM transfer_items ti JOIN transfers t ON t.id=ti.transfer_id
@@ -420,14 +436,18 @@ func (s *Store) dividendEntitlementsTx(ctx context.Context, tx *sql.Tx, a Corpor
 		return nil, err
 	}
 	for rows.Next() {
-		var from, to, qty, created, side string
+		var from, to, side string
+		var qty decColumn
+		var created timeColumn
 		if err := rows.Scan(&from, &to, &qty, &created, &side); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		events = append(events, dividendSnapshotEvent{at: parseTime(created), priority: 4, kind: "MARGIN_TRANSFER", account: from, other: to, quantity: dec(qty), side: side})
 	}
-	rows.Close()
+	if err := closeRows(rows); err != nil {
+		return nil, err
+	}
 
 	sort.SliceStable(events, func(i, j int) bool {
 		if events[i].at.Equal(events[j].at) {
@@ -496,7 +516,10 @@ func (s *Store) applyDividendFromEntitlementsTx(ctx context.Context, tx *sql.Tx,
 	if err != nil {
 		return 0, err
 	}
-	type row struct{ account, qty string }
+	type row struct {
+		account string
+		qty     decColumn
+	}
 	rs := []row{}
 	for rows.Next() {
 		var r row
@@ -506,7 +529,9 @@ func (s *Store) applyDividendFromEntitlementsTx(ctx context.Context, tx *sql.Tx,
 		}
 		rs = append(rs, r)
 	}
-	rows.Close()
+	if err := closeRows(rows); err != nil {
+		return 0, err
+	}
 	if len(rs) == 0 {
 		return 0, nil
 	}

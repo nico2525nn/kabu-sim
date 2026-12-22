@@ -77,14 +77,22 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	info := authFrom(r)
-	_ = s.svc.Logout(r.Context(), info.Session.ID)
+	if err := s.svc.Logout(r.Context(), info.Session.ID); err != nil {
+		// The session is still valid; do not report it as ended.
+		writeErr(w, r, err)
+		return
+	}
 	s.clearSessionCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	info := authFrom(r)
-	settings, _ := s.svc.Settings(r.Context(), info.User.ID)
+	settings, err := s.svc.Settings(r.Context(), info.User.ID)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
 	writeJSON(w, 200, map[string]any{"user": info.User, "session": info.Session, "settings": settings})
 }
 
@@ -101,7 +109,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	info := authFrom(r)
 	if err := s.store.RevokeSession(r.Context(), info.User.ID, r.PathValue("id")); err != nil {
-		writeErr(w, r, storage.Err("SESSION_NOT_FOUND", "端末が見つかりません", 404))
+		writeErr(w, r, storage.NotFoundAs(err, storage.Err("SESSION_NOT_FOUND", "端末が見つかりません", 404)))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -171,7 +179,12 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, storage.Err("VALIDATION", "初期資金は0以上の半角数字で入力してください", 400))
 		return
 	}
-	acc, err := s.svc.CreateAccount(r.Context(), info.User.ID, req.Name, mode, m)
+	var acc storage.Account
+	if meta, ok := idemFrom(r); ok {
+		acc, err = s.svc.CreateAccountWithKey(r.Context(), info.User.ID, req.Name, mode, m, application.IdemMeta{Key: meta.Key, Hash: meta.Hash, Method: meta.Method, Path: meta.Path})
+	} else {
+		acc, err = s.svc.CreateAccount(r.Context(), info.User.ID, req.Name, mode, m)
+	}
 	if err != nil {
 		writeErr(w, r, err)
 		return
@@ -201,7 +214,7 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Name) != "" {
 		if err := s.store.RenameAccount(r.Context(), info.User.ID, r.PathValue("id"), strings.TrimSpace(req.Name)); err != nil {
-			writeErr(w, r, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
+			writeErr(w, r, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)))
 			return
 		}
 	}
@@ -253,7 +266,7 @@ func (s *Server) handleDeposit(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLedger(w http.ResponseWriter, r *http.Request) {
 	info := authFrom(r)
 	if _, err := s.store.AccountOwned(r.Context(), info.User.ID, r.PathValue("id")); err != nil {
-		writeErr(w, r, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
+		writeErr(w, r, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)))
 		return
 	}
 	limit := atoiDefault(r.URL.Query().Get("limit"), 100)

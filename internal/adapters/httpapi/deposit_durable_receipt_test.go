@@ -271,7 +271,7 @@ func TestOwnershipAndFailedDepositAtomicity(t *testing.T) {
 	for _, target := range []string{other.Account.ID, auth.Account.ID} {
 		amount := "1000"
 		if target == auth.Account.ID {
-			amount = storage.MaxJPYAmount
+			amount = "1000000000000000"
 		}
 		code, body := call(t, ts, auth.Token, "POST", "/api/v1/accounts/"+target+"/deposits", map[string]string{"currency": "JPY", "amount": amount}, "c18-reject-"+target)
 		if code < 400 {

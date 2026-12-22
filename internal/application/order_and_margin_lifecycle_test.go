@@ -21,7 +21,7 @@ func TestMarginCloseRechecksLotAfterTransfer(t *testing.T) {
 	}
 	lot := fills[0].MarginPositionID
 	in.Side, in.Effect, in.MarginPositionID = "SELL", "CLOSE", lot
-	estimate, err := e.svc.buildEstimate(ctx, e.user.ID, in, "full")
+	estimate, err := e.svc.buildEstimate(ctx, e.user.ID, in, false)
 	if err != nil || !estimate.estimate.CanSubmit {
 		t.Fatalf("preflight: %+v, %v", estimate.estimate.Reasons, err)
 	}

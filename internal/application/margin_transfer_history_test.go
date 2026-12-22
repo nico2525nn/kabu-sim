@@ -12,10 +12,10 @@ import (
 // Production source is unchanged. Copy this file into internal/application and run:
 // go test ./internal/application -run TestAudit13 -v -count=1
 //
-// Root 1 [P1]: storage/accounts.go:446-449 retains only origins CURRENTLY owned
-// by an account. A full margin transfer changes account_id (transfers.go:296),
+// Root 1 [P1]: storage retains only origins CURRENTLY owned
+// by an account. A full margin transfer changes account_id,
 // erasing the source account's zero-margin fact at its later deposit boundary.
-// corporate_replay.go:1015-1018 likewise enumerates only current owners, so that
+// the corporate replay likewise enumerates only current owners, so that
 // account's later boundary is skipped. Normal sequence: buy1000@1000 in A;
 // next day800, move200 A->B, close100 B, return100 B->A, deposit100000 B;
 // discover effective-day 2:1 split, restart. Correct B cash/total/funding1145000,
@@ -24,8 +24,8 @@ import (
 // No legacy rows, artificial missing facts, database mutations or added A
 // collateral are involved; the normal whole-position transfer loses history.
 //
-// Root 2 [P2]: corporate_replay.go:1157-1158 COLLATERAL changes deposits only,
-// omitting topUpMargin's jobs.go:225-229 transferred-value increment. Normal
+// Root 2 [P2]: the corporate replay's COLLATERAL changes deposits only,
+// omitting topUpMargin's transferred-value increment. Normal
 // move100 A->B at800, deposit100000 B adds observed6000 collateral, late2:1
 // split. Correct canonical B transfer basis45000 + fresh collateral6000=51000;
 // equity51000 => since-transfer PNL0. Actual basis45000 => false PNL+6000.

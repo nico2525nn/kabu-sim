@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -30,7 +31,7 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 		typ = "MARKET"
 	}
 	in.Type = typ
-	ec, err := s.buildEstimate(ctx, userID, in, "full")
+	ec, err := s.buildEstimate(ctx, userID, in, false)
 	if err != nil {
 		return OrderEstimate{}, nil, nil, err
 	}
@@ -63,7 +64,7 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 	var orders []storage.Order
 	fills := make([]storage.Fill, 0)
 	ocoGroup := ""
-	if typ == "OCO" || dec(in.TakeProfitPrice).IsPositive() || dec(in.StopLossPrice).IsPositive() {
+	if typ == "OCO" || ec.n.hasExit() {
 		ocoGroup = storage.NewID("oco")
 	}
 	err = s.Store.Tx(ctx, func(tx *sql.Tx) error {
@@ -117,10 +118,10 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 		if typ == "OCO" {
 			leader := s.newOrder(ec, status, "", "", "", expiry)
 			leader.OCOGroup, leader.ExitKind = ocoGroup, "TP"
-			leader.Type, leader.LimitPrice, leader.StopPrice = trading.Limit, dec(in.LimitPrice), decimal.Zero
+			leader.Type, leader.LimitPrice, leader.StopPrice = trading.Limit, ec.n.limitPrice, decimal.Zero
 			sibling := s.newOrder(ec, status, "", "", "", expiry)
 			sibling.OCOGroup, sibling.ExitKind = ocoGroup, "SL"
-			sibling.Type, sibling.StopPrice, sibling.LimitPrice = trading.Stop, dec(in.StopPrice), decimal.Zero
+			sibling.Type, sibling.StopPrice, sibling.LimitPrice = trading.Stop, ec.n.stopPrice, decimal.Zero
 			for _, o := range []*storage.Order{&leader, &sibling} {
 				if err := s.Store.InsertOrderTx(ctx, tx, o); err != nil {
 					return err
@@ -142,8 +143,8 @@ func (s *Service) placeFull(ctx context.Context, userID string, in OrderInput, m
 			return saveIdem()
 		}
 		parent := s.newOrder(ec, status, "", "", "", expiry)
-		parent.TakeProfitPrice = dec(in.TakeProfitPrice)
-		parent.StopLossPrice = dec(in.StopLossPrice)
+		parent.TakeProfitPrice = ec.n.takeProfit
+		parent.StopLossPrice = ec.n.stopLoss
 		bracket := ec.req.Effect == rules.Open && (ec.req.Side == trading.Buy || (ec.req.Product == rules.Margin && ec.req.Side == trading.Sell)) && (parent.TakeProfitPrice.IsPositive() || parent.StopLossPrice.IsPositive())
 		// The entry parent is linked to its exits by parent_id only. The exit
 		// siblings form a separate OCO group; the parent must never be evaluated
@@ -387,13 +388,18 @@ func (s *Service) fillOrderTx(ctx context.Context, tx *sql.Tx, o *storage.Order,
 	// Parent entry not yet filled: bracket children must stay dormant.
 	if o.ParentID != "" {
 		parent, err := s.Store.OrderTx(ctx, tx, o.ParentID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return false, storage.Fill{}, err
+		}
 		if err != nil || parent.Status != trading.Filled {
 			return false, storage.Fill{}, nil
 		}
 		if o.Status == trading.Pending {
 			o.Status = trading.Active
 			o.ActivatedAt = &now
-			_ = s.Store.UpdateOrderTx(ctx, tx, o, "ACTIVATED", "parent filled")
+			if err := s.Store.UpdateOrderTx(ctx, tx, o, "ACTIVATED", "parent filled"); err != nil {
+				return false, storage.Fill{}, err
+			}
 		}
 	}
 	fillable, price := trading.Fillable(trading.Request{Side: o.Side, Type: o.Type, LimitPrice: o.LimitPrice, StopPrice: o.StopPrice}, quote.Price)
@@ -429,263 +435,6 @@ func (s *Service) fullQuoteEligible(q storage.Quote, market rules.Market, now ti
 		return false
 	}
 	return true
-}
-
-func (s *Service) executeFillTx(ctx context.Context, tx *sql.Tx, o *storage.Order, q storage.Quote, determination string, price decimal.Decimal) (storage.Fill, error) {
-	now := s.now()
-	if price.IsZero() {
-		price = q.Price
-	}
-	qty := o.Quantity
-	if !qty.IsPositive() {
-		return storage.Fill{}, storage.Err("VALIDATION", "数量が0です", 400)
-	}
-	in, err := s.Store.InstrumentTx(ctx, tx, o.InstrumentID)
-	if err != nil {
-		return storage.Fill{}, err
-	}
-	rs, err := s.ruleForTx(ctx, tx, o.RuleVersion)
-	if err != nil {
-		return storage.Fill{}, storage.Err("RULE_VERSION_UNAVAILABLE", "注文のルール版を復元できません", 409)
-	}
-	fxMid := decimal.NewFromInt(1)
-	if in.Currency == money.USD {
-		fxMid, err = s.Store.FXRateTx(ctx, tx)
-		if err != nil {
-			return storage.Fill{}, err
-		}
-	}
-	settle := o.SettlementCurrency
-	if !settle.Valid() {
-		settle = in.Currency
-	}
-	fx := fxMid
-	if in.Currency == money.USD && settle == money.JPY && o.Product != rules.Margin {
-		if o.Side == trading.Buy {
-			fx = rs.Fees.BuyUSD(fxMid)
-		} else {
-			fx = rs.Fees.SellUSD(fxMid)
-		}
-	}
-	// Match EstimateOrder's native gross before fees and settlement conversion.
-	gross := qty.Mul(price).Round(4)
-	fee := rs.Fees.Compute(o.Market, o.Product, string(o.Side), money.Money{Amount: gross, Currency: in.Currency})
-	feeNative := fee.Total.Amount
-	feeJPY := feeNative
-	if in.Currency == money.USD {
-		feeJPY = feeNative.Mul(fxMid).Round(4)
-	}
-	f := storage.Fill{OrderID: o.ID, AccountID: o.AccountID, InstrumentID: in.ID, Symbol: in.LocalSymbol, Side: o.Side, Product: o.Product,
-		Effect: o.Effect, Quantity: qty, Price: price, Currency: in.Currency, FXRate: fx, FeeNative: feeNative, FeeJPY: feeJPY.Round(4),
-		SECFeeNative: fee.SECFee.Amount, SettlementCurrency: settle, PriceBasis: q.PriceBasis, QuoteTime: q.ReceivedAt, MarketTime: q.MarketTime,
-		Determination: determination, FilledAt: now}
-	if f.PriceBasis == "" {
-		f.PriceBasis = "TRADED"
-	}
-	var settledJPY decimal.Decimal
-	var newPositionID string
-	var fillPositionID string
-
-	switch {
-	case o.Product == rules.Cash && o.Side == trading.Buy:
-		totalNative := gross.Add(feeNative)
-		variable := totalNative
-		if settle == money.JPY && in.Currency == money.USD {
-			variable = totalNative.Mul(fx)
-		}
-		variable = variable.Round(settle.Scale())
-		f.SettledAmount = variable.String()
-		cash, err := s.Store.CashTx(ctx, tx, o.AccountID, settle)
-		if err != nil {
-			return storage.Fill{}, err
-		}
-		otherReserved, err := s.Store.ReservedCashOtherTx(ctx, tx, o.AccountID, settle, o.ID)
-		if err != nil {
-			return storage.Fill{}, err
-		}
-		if cash.Sub(otherReserved).LessThan(variable) {
-			return storage.Fill{}, storage.Err("INSUFFICIENT_CASH_AT_FILL", "他の注文の拘束を除くと約定資金が不足しています", 409)
-		}
-		if err := s.Store.AddCashTx(ctx, tx, o.AccountID, settle, variable.Neg(), "TRADE_BUY", o.ID); err != nil {
-			return storage.Fill{}, err
-		}
-		if _, _, err := s.Store.BuyHoldingTx(ctx, tx, o.AccountID, in, qty, price, feeNative, o.ID); err != nil {
-			return storage.Fill{}, err
-		}
-		if settle == money.JPY {
-			settledJPY = variable
-		} else {
-			settledJPY = variable.Mul(fxMid).Round(0)
-		}
-	case o.Product == rules.Cash && o.Side == trading.Sell:
-		proceeds := gross.Sub(feeNative)
-		variable := proceeds
-		if settle == money.JPY && in.Currency == money.USD {
-			variable = proceeds.Mul(fx)
-		}
-		variable = variable.Round(settle.Scale())
-		f.SettledAmount = variable.String()
-		held, err := s.Store.HoldingQuantityTx(ctx, tx, o.AccountID, in.ID)
-		if err != nil {
-			return storage.Fill{}, err
-		}
-		otherReserved, err := s.Store.ReservedSharesOtherGroupTx(ctx, tx, o.AccountID, in.ID, o.ID, o.OCOGroup)
-		if err != nil {
-			return storage.Fill{}, err
-		}
-		if held.Sub(otherReserved).LessThan(qty) {
-			return storage.Fill{}, storage.Err("INSUFFICIENT_POSITION_AT_FILL", "他の注文の拘束を除くと売却可能数が不足しています", 409)
-		}
-		if _, err := s.Store.SellHoldingTx(ctx, tx, o.AccountID, in, qty, price, feeNative, o.ID); err != nil {
-			return storage.Fill{}, err
-		}
-		if err := s.Store.AddCashTx(ctx, tx, o.AccountID, settle, variable, "TRADE_SELL", o.ID); err != nil {
-			return storage.Fill{}, err
-		}
-		if settle == money.JPY {
-			settledJPY = variable
-		} else {
-			settledJPY = variable.Mul(fxMid).Round(0)
-		}
-	case o.Product == rules.Margin && o.Effect == rules.Open:
-		mr := rs.ByMarket(o.Market)
-		notionalJPY := gross.Mul(fxMid)
-		deposit := notionalJPY.Mul(mr.Margin.InitialRate).Round(0)
-		existing, err := s.Store.MarginDepositTx(ctx, tx, o.AccountID)
-		if err != nil {
-			return storage.Fill{}, err
-		}
-		if existing.Add(deposit).LessThan(mr.Margin.MinimumDepositJPY) {
-			deposit = mr.Margin.MinimumDepositJPY.Sub(existing)
-		}
-		required := deposit.Add(feeJPY).Round(0)
-		cash, err := s.Store.CashTx(ctx, tx, o.AccountID, money.JPY)
-		if err != nil {
-			return storage.Fill{}, err
-		}
-		otherReserved, err := s.Store.ReservedCashOtherTx(ctx, tx, o.AccountID, money.JPY, o.ID)
-		if err != nil {
-			return storage.Fill{}, err
-		}
-		if cash.Sub(otherReserved).LessThan(required) {
-			return storage.Fill{}, storage.Err("INSUFFICIENT_CASH_AT_FILL", "他の拘束を除くと信用保証金が不足しています", 409)
-		}
-		if err := s.Store.AddCashTx(ctx, tx, o.AccountID, money.JPY, required.Neg(), "MARGIN_OPEN", o.ID); err != nil {
-			return storage.Fill{}, err
-		}
-		side := "LONG"
-		if o.Side == trading.Sell {
-			side = "SHORT"
-		}
-		p := storage.MarginPosition{AccountID: o.AccountID, InstrumentID: in.ID, Symbol: in.LocalSymbol, Name: in.Name, Market: in.Market,
-			Currency: in.Currency, Side: side, Quantity: qty, EntryPrice: price, FXRateOpen: fxMid, DepositJPY: deposit,
-			AccruedInterestJPY: decimal.Zero, AccruedBorrowJPY: decimal.Zero, RealizedPNLJPY: decimal.Zero, OpenedAt: now, OriginalOpenedAt: now}
-		if err := s.Store.CreateMarginPositionTx(ctx, tx, &p, rs.ID, rs.Version); err != nil {
-			return storage.Fill{}, err
-		}
-		newPositionID = p.ID
-		fillPositionID = p.ID
-		settledJPY = notionalJPY.Round(0)
-	case o.Product == rules.Margin && o.Effect == rules.Close:
-		p, err := s.positionForOrderTx(ctx, tx, o)
-		if err != nil {
-			return storage.Fill{}, err
-		}
-		if p, err = s.Store.AccrueMarginPositionAsOfTx(ctx, tx, p.ID, now); err != nil {
-			return storage.Fill{}, err
-		}
-		fillPositionID = p.ID
-		otherReserved, err := s.Store.ReservedPositionOtherGroupTx(ctx, tx, p.ID, o.ID, o.OCOGroup)
-		if err != nil {
-			return storage.Fill{}, err
-		}
-		if p.Quantity.Sub(otherReserved).LessThan(qty) {
-			return storage.Fill{}, storage.Err("INSUFFICIENT_POSITION_AT_FILL", "他の返済注文の拘束を除くと建玉が不足しています", 409)
-		}
-		depositShare := p.DepositJPY.Mul(qty).Div(p.Quantity).Round(4)
-		transferredBasisShare := decimal.Zero
-		if p.TransferCount > 0 || !p.TransferredValueJPY.IsZero() {
-			transferredBasisShare = p.TransferredValueJPY.Mul(qty).Div(p.Quantity).Round(4)
-		}
-		accruedTotal := p.AccruedInterestJPY.Add(p.AccruedBorrowJPY)
-		accruedShare := accruedTotal.Mul(qty).Div(p.Quantity).Round(4)
-		var pnlNative decimal.Decimal
-		if p.Side == "SHORT" {
-			pnlNative = p.EntryPrice.Sub(price).Mul(qty)
-		} else {
-			pnlNative = price.Sub(p.EntryPrice).Mul(qty)
-		}
-		realizedJPY := pnlNative.Mul(fxMid)
-		cashDelta := depositShare.Add(realizedJPY).Sub(accruedShare).Sub(feeJPY).Round(0)
-		if err := s.Store.AddCashTx(ctx, tx, o.AccountID, money.JPY, cashDelta, "MARGIN_CLOSE", o.ID); err != nil {
-			return storage.Fill{}, err
-		}
-		p.Quantity = p.Quantity.Sub(qty)
-		p.DepositJPY = p.DepositJPY.Sub(depositShare)
-		p.TransferredValueJPY = p.TransferredValueJPY.Sub(transferredBasisShare)
-		if p.AccruedInterestJPY.Add(p.AccruedBorrowJPY).IsPositive() {
-			shareI := p.AccruedInterestJPY.Mul(qty).Div(p.Quantity.Add(qty))
-			shareB := p.AccruedBorrowJPY.Mul(qty).Div(p.Quantity.Add(qty))
-			p.AccruedInterestJPY = p.AccruedInterestJPY.Sub(shareI)
-			p.AccruedBorrowJPY = p.AccruedBorrowJPY.Sub(shareB)
-		}
-		if p.Quantity.IsZero() {
-			if err := s.Store.CloseMarginPositionTx(ctx, tx, &p, price, fxMid, realizedJPY, "ORDER"); err != nil {
-				return storage.Fill{}, err
-			}
-		} else {
-			p.RealizedPNLJPY = p.RealizedPNLJPY.Add(realizedJPY)
-			if err := s.Store.UpdateMarginPositionTx(ctx, tx, p); err != nil {
-				return storage.Fill{}, err
-			}
-		}
-		settledJPY = cashDelta
-		f.SettledAmount = cashDelta.String()
-		f.SettlementCurrency = money.JPY
-	default:
-		return storage.Fill{}, storage.Err("VALIDATION", "unsupported order combination", 400)
-	}
-	f.SettledAmountJPY = settledJPY
-	f.MarginPositionID = fillPositionID
-	if err := s.Store.InsertFillTx(ctx, tx, &f); err != nil {
-		return storage.Fill{}, err
-	}
-	if newPositionID != "" {
-		if _, err := tx.ExecContext(ctx, `UPDATE margin_positions SET origin_position_id=id,lot_id=id,open_order_id=?,open_fill_id=? WHERE id=?`,
-			o.ID, f.ID, newPositionID); err != nil {
-			return storage.Fill{}, err
-		}
-	}
-	prev := o.Status
-	o.Status = trading.Filled
-	o.FilledQuantity = qty
-	o.ReservedCashAmount, o.ReservedQuantity = decimal.Zero, decimal.Zero
-	if err := s.Store.UpdateOrderTx(ctx, tx, o, "FILLED", determination); err != nil {
-		return storage.Fill{}, err
-	}
-	if err := s.Store.ReleaseReservationsTx(ctx, tx, o.ID, string(prev)); err != nil {
-		return storage.Fill{}, err
-	}
-	if o.OCOGroup != "" && o.Effect == rules.Close {
-		if err := s.cancelOCOGroupTx(ctx, tx, o.OCOGroup, o.ID, "OCO sibling filled"); err != nil {
-			return storage.Fill{}, err
-		}
-	}
-	if newPositionID != "" {
-		children, _ := s.Store.Children(ctx, tx, o.ID)
-		for i := range children {
-			children[i].MarginPositionID = newPositionID
-			_, _ = tx.ExecContext(ctx, `UPDATE orders SET margin_position_id=? WHERE id=?`, newPositionID, children[i].ID)
-		}
-	}
-	if err := s.activateChildrenTx(ctx, tx, o); err != nil {
-		return storage.Fill{}, err
-	}
-	if eq, _, eerr := s.Store.EquityTx(ctx, tx, o.AccountID); eerr == nil && eq.IsNegative() {
-		_ = s.Store.SetNegativeEquityTx(ctx, tx, o.AccountID, eq.Abs())
-	}
-	_ = s.Store.BumpAccountVersion(ctx, tx, o.AccountID)
-	return f, nil
 }
 
 func (s *Service) positionForOrderTx(ctx context.Context, tx *sql.Tx, o *storage.Order) (storage.MarginPosition, error) {
@@ -817,7 +566,11 @@ func (s *Service) EvaluateQuote(ctx context.Context, instrumentID string, q stor
 		}
 		if o.ParentID != "" {
 			parent, err := s.Store.Order(ctx, o.ParentID)
-			if err != nil || parent.Status != trading.Filled {
+			if err != nil {
+				slog.Error("read parent order", "order", o.ID, "parent", o.ParentID, "error", err)
+				continue
+			}
+			if parent.Status != trading.Filled {
 				continue
 			}
 		}
@@ -909,8 +662,11 @@ func (s *Service) evaluateOCOGroupTx(ctx context.Context, tx *sql.Tx, group stri
 		o := &os[i]
 		parentOK := true
 		if o.ParentID != "" {
-			parent, _ := s.Store.OrderTx(ctx, tx, o.ParentID)
-			parentOK = parent.Status == trading.Filled
+			parent, err := s.Store.OrderTx(ctx, tx, o.ParentID)
+			if err != nil && !errors.Is(err, storage.ErrNotFound) {
+				return false, storage.Fill{}, err
+			}
+			parentOK = err == nil && parent.Status == trading.Filled
 		}
 		if !parentOK {
 			continue
@@ -1109,7 +865,11 @@ func (s *Service) resolveOCOWithFinerData(ctx context.Context, tp, sl storage.Or
 		if err != nil || !t.Add(time.Minute).After(startAt) || t.After(q.MarketTime) {
 			continue
 		}
-		hi, lo := dec(b.High), dec(b.Low)
+		hi, hiErr := decimal.NewFromString(b.High)
+		lo, loErr := decimal.NewFromString(b.Low)
+		if hiErr != nil || loErr != nil {
+			return "", "OCO_FINER_DATA_UNAVAILABLE_STOP"
+		}
 		tpHit, slHit := false, false
 		if tp.Side == trading.Sell {
 			tpHit = hi.GreaterThanOrEqual(tp.LimitPrice)
@@ -1141,11 +901,10 @@ func (s *Service) evaluateAlerts(ctx context.Context, instrumentID string, q sto
 		if !hit {
 			continue
 		}
-		if err := s.Store.TriggerAlert(ctx, a.ID, q.Price.String()); err != nil {
+		if err := s.fireAlert(ctx, a, q.Price.String(), fmt.Sprintf("%s（%s）が %s に到達しました", s.instrumentLabel(ctx, instrumentID, a.Symbol), a.Symbol, displayPrice(q.Price, q.Currency)),
+			map[string]any{"instrumentId": instrumentID, "price": q.Price.String(), "alertId": a.ID}); err != nil {
 			return err
 		}
-		s.Store.CreateNotificationDedup(ctx, a.UserID, "PRICE_ALERT", "価格アラート", fmt.Sprintf("%s（%s）が %s に到達しました", s.instrumentLabel(ctx, instrumentID, a.Symbol), a.Symbol, displayPrice(q.Price, q.Currency)),
-			map[string]any{"instrumentId": instrumentID, "price": q.Price.String(), "alertId": a.ID}, "alert:"+a.ID)
 	}
 	return nil
 }
@@ -1153,7 +912,7 @@ func (s *Service) evaluateAlerts(ctx context.Context, instrumentID string, q sto
 func (s *Service) CancelOrder(ctx context.Context, userID, orderID string) (storage.Order, error) {
 	o, err := s.Store.OrderOwned(ctx, userID, orderID)
 	if err != nil {
-		return storage.Order{}, storage.Err("ORDER_NOT_FOUND", "注文が見つかりません", 404)
+		return storage.Order{}, storage.NotFoundAs(err, storage.Err("ORDER_NOT_FOUND", "注文が見つかりません", 404))
 	}
 	if !o.Status.Open() {
 		return storage.Order{}, storage.Err("ORDER_NOT_OPEN", "この注文は取消できません", 409)
@@ -1175,15 +934,24 @@ func (s *Service) CancelOrder(ctx context.Context, userID, orderID string) (stor
 		if err := s.Store.ReleaseReservationsTx(ctx, tx, fresh.ID, string(prev)); err != nil {
 			return err
 		}
-		children, _ := s.Store.Children(ctx, tx, fresh.ID)
+		children, err := s.Store.Children(ctx, tx, fresh.ID)
+		if err != nil {
+			return err
+		}
 		for i := range children {
 			pv := children[i].Status
 			children[i].Status = trading.Cancelled
-			_ = s.Store.UpdateOrderTx(ctx, tx, &children[i], "CANCELLED", "parent cancelled")
-			_ = s.Store.ReleaseReservationsTx(ctx, tx, children[i].ID, string(pv))
+			if err := s.Store.UpdateOrderTx(ctx, tx, &children[i], "CANCELLED", "parent cancelled"); err != nil {
+				return err
+			}
+			if err := s.Store.ReleaseReservationsTx(ctx, tx, children[i].ID, string(pv)); err != nil {
+				return err
+			}
 		}
 		if fresh.OCOGroup != "" {
-			_ = s.cancelOCOGroupTx(ctx, tx, fresh.OCOGroup, fresh.ID, "OCO sibling cancelled")
+			if err := s.cancelOCOGroupTx(ctx, tx, fresh.OCOGroup, fresh.ID, "OCO sibling cancelled"); err != nil {
+				return err
+			}
 		}
 		return s.Store.BumpAccountVersion(ctx, tx, fresh.AccountID)
 	})
@@ -1200,7 +968,7 @@ func (s *Service) CancelOrder(ctx context.Context, userID, orderID string) (stor
 
 func (s *Service) Orders(ctx context.Context, userID, accountID string, statuses []string, limit int, beforeID string) ([]storage.Order, string, error) {
 	if _, err := s.Store.AccountOwned(ctx, userID, accountID); err != nil {
-		return nil, "", storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)
+		return nil, "", storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
 	}
 	return s.Store.ListOrdersPage(ctx, accountID, statuses, limit, beforeID)
 }
@@ -1208,7 +976,7 @@ func (s *Service) Orders(ctx context.Context, userID, accountID string, statuses
 func (s *Service) Order(ctx context.Context, userID, orderID string) (storage.Order, []storage.Fill, error) {
 	o, err := s.Store.OrderOwned(ctx, userID, orderID)
 	if err != nil {
-		return storage.Order{}, nil, storage.Err("ORDER_NOT_FOUND", "注文が見つかりません", 404)
+		return storage.Order{}, nil, storage.NotFoundAs(err, storage.Err("ORDER_NOT_FOUND", "注文が見つかりません", 404))
 	}
 	fills, err := s.Store.Fills(ctx, o.AccountID, o.ID, 50)
 	return o, fills, err
@@ -1251,7 +1019,7 @@ func (s *Service) sellRemainder(ctx context.Context, userID, accountID, instrume
 	}
 	acc, err := s.Store.AccountOwned(ctx, userID, accountID)
 	if err != nil {
-		return storage.Order{}, storage.Fill{}, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)
+		return storage.Order{}, storage.Fill{}, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
 	}
 	if expectedVersion > 0 && acc.Version != expectedVersion {
 		return storage.Order{}, storage.Fill{}, storage.Err("VERSION_CONFLICT", "口座が更新されています。再確認してください", 409)
@@ -1274,8 +1042,8 @@ func (s *Service) sellRemainder(ctx context.Context, userID, accountID, instrume
 		return storage.Order{}, storage.Fill{}, storage.Err("NO_REMAINDER", "端株はありません", 409)
 	}
 	if quantity != "" {
-		q := dec(quantity)
-		if !q.IsPositive() || !q.Equal(frac) {
+		q, err := money.ParseNumber(quantity)
+		if err != nil || !q.IsPositive() || !q.Equal(frac) {
 			return storage.Order{}, storage.Fill{}, storage.Err("QUANTITY_CHANGED", "端株数量が変わりました。再確認してください", 409)
 		}
 		frac = q
@@ -1284,7 +1052,7 @@ func (s *Service) sellRemainder(ctx context.Context, userID, accountID, instrume
 	if err != nil {
 		return storage.Order{}, storage.Fill{}, err
 	}
-	if price != "" && !dec(price).Equal(quote.Price) {
+	if confirmed, err := money.ParseNumber(price); price != "" && (err != nil || !confirmed.Equal(quote.Price)) {
 		return storage.Order{}, storage.Fill{}, storage.Err("PRICE_CHANGED", "価格が変わりました。再確認してください", 409)
 	}
 	fx, ferr := s.fxRate(ctx)
@@ -1294,7 +1062,10 @@ func (s *Service) sellRemainder(ctx context.Context, userID, accountID, instrume
 		}
 		fx = decimal.NewFromInt(1)
 	}
-	instr, _ := s.Store.Instrument(ctx, instrumentID)
+	instr, err := s.Store.Instrument(ctx, instrumentID)
+	if err != nil {
+		return storage.Order{}, storage.Fill{}, err
+	}
 	amountJPY := frac.Mul(quote.Price)
 	if h.Currency == money.USD {
 		amountJPY = amountJPY.Mul(fx)
@@ -1340,7 +1111,7 @@ func (s *Service) sellRemainder(ctx context.Context, userID, accountID, instrume
 		// can commit between the pre-check and this transaction.
 		txAcc, err := s.Store.AccountOwnedTx(ctx, tx, userID, accountID)
 		if err != nil {
-			return storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)
+			return storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
 		}
 		if expectedVersion > 0 && txAcc.Version != expectedVersion {
 			return storage.Err("VERSION_CONFLICT", "口座が更新されています。再確認してください", 409)
@@ -1383,7 +1154,10 @@ func (s *Service) sellRemainder(ctx context.Context, userID, accountID, instrume
 		}
 		f = fill
 		if meta != nil {
-			body, _ := json.Marshal(map[string]any{"order": o, "fill": fill})
+			body, err := json.Marshal(map[string]any{"order": o, "fill": fill})
+			if err != nil {
+				return err
+			}
 			if err := s.Store.SaveIdempotencyTx(ctx, tx, userID, meta.Key, meta.Method, meta.Path, meta.Hash, 200, string(body)); err != nil {
 				return err
 			}
@@ -1421,7 +1195,7 @@ func (s *Service) notifyExecution(ctx context.Context, f storage.Fill) {
 	name := s.instrumentLabel(ctx, o.InstrumentID, o.Symbol)
 	title := name + " " + tradeVerb(o) + "が約定しました"
 	body := fmt.Sprintf("%s %s @ %s", o.Symbol, displayQuantity(f.Quantity), displayPrice(f.Price, f.Currency))
-	s.Store.CreateNotificationDedup(ctx, userID, "EXECUTION", title, body, map[string]any{"orderId": o.ID, "accountId": o.AccountID,
+	s.notifyOnce(ctx, userID, "EXECUTION", title, body, map[string]any{"orderId": o.ID, "accountId": o.AccountID,
 		"fillId": f.ID}, "fill:"+f.ID)
 }
 
@@ -1457,7 +1231,7 @@ type SellRemainderEstimateView struct {
 func (s *Service) EstimateSellRemainder(ctx context.Context, userID, accountID, instrumentID string) (SellRemainderEstimateView, error) {
 	acc, err := s.Store.AccountOwned(ctx, userID, accountID)
 	if err != nil {
-		return SellRemainderEstimateView{}, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)
+		return SellRemainderEstimateView{}, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
 	}
 	hs, err := s.Store.Holdings(ctx, accountID)
 	if err != nil {
@@ -1487,7 +1261,10 @@ func (s *Service) EstimateSellRemainder(ctx context.Context, userID, accountID, 
 		}
 		fx = decimal.NewFromInt(1)
 	}
-	instr, _ := s.Store.Instrument(ctx, instrumentID)
+	instr, err := s.Store.Instrument(ctx, instrumentID)
+	if err != nil {
+		return SellRemainderEstimateView{}, err
+	}
 	amountJPY := frac.Mul(quote.Price)
 	if h.Currency == money.USD {
 		amountJPY = amountJPY.Mul(fx)

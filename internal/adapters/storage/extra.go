@@ -17,7 +17,7 @@ func (s *Store) MarginDepositTx(ctx context.Context, tx *sql.Tx, accountID strin
 	defer rows.Close()
 	total := decimal.Zero
 	for rows.Next() {
-		var d string
+		var d decColumn
 		if err := rows.Scan(&d); err != nil {
 			return decimal.Zero, err
 		}
@@ -27,7 +27,8 @@ func (s *Store) MarginDepositTx(ctx context.Context, tx *sql.Tx, accountID strin
 }
 
 func (s *Store) PreviousTradedObservation(ctx context.Context, instrumentID string, from, before, receivedBy time.Time) (decimal.Decimal, time.Time, error) {
-	var price, marketTime string
+	var price decColumn
+	var marketTime timeColumn
 	err := s.DB.QueryRowContext(ctx, `SELECT price,market_time FROM observations
 		WHERE instrument_id=? AND price_basis='TRADED' AND stale=0
 		  AND julianday(market_time)>=julianday(?) AND julianday(market_time)<julianday(?) AND julianday(received_at)<=julianday(?)
@@ -67,7 +68,7 @@ func (s *Store) ReservedCashOtherTx(ctx context.Context, tx *sql.Tx, accountID s
 	defer rows.Close()
 	total := decimal.Zero
 	for rows.Next() {
-		var a string
+		var a decColumn
 		if err := rows.Scan(&a); err != nil {
 			return decimal.Zero, err
 		}
@@ -84,7 +85,7 @@ func (s *Store) ReservedSharesOtherTx(ctx context.Context, tx *sql.Tx, accountID
 	defer rows.Close()
 	total := decimal.Zero
 	for rows.Next() {
-		var q string
+		var q decColumn
 		if err := rows.Scan(&q); err != nil {
 			return decimal.Zero, err
 		}
@@ -101,7 +102,7 @@ func (s *Store) ReservedPositionOtherTx(ctx context.Context, tx *sql.Tx, positio
 	defer rows.Close()
 	total := decimal.Zero
 	for rows.Next() {
-		var q string
+		var q decColumn
 		if err := rows.Scan(&q); err != nil {
 			return decimal.Zero, err
 		}
@@ -110,30 +111,8 @@ func (s *Store) ReservedPositionOtherTx(ctx context.Context, tx *sql.Tx, positio
 	return total, rows.Err()
 }
 
-func (s *Store) HoldingsTx(ctx context.Context, tx *sql.Tx, accountID string) ([]Holding, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id,account_id,instrument_id,symbol,name,market,currency,quantity,avg_cost,cost_basis_native,
-		transferred_value_jpy,transferred_quantity,transfer_count,opened_at,updated_at FROM holdings WHERE account_id=? AND quantity<>'0'`, accountID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Holding{}
-	for rows.Next() {
-		var h Holding
-		var qty, avg, basis, tv, tq, opened, updated string
-		if err := rows.Scan(&h.ID, &h.AccountID, &h.InstrumentID, &h.Symbol, &h.Name, &h.Market, &h.Currency, &qty, &avg, &basis, &tv, &tq, &h.TransferCount, &opened, &updated); err != nil {
-			return nil, err
-		}
-		h.Quantity, h.AvgCost, h.CostBasisNative, h.TransferredValueJPY, h.TransferredQuantity = dec(qty), dec(avg), dec(basis), dec(tv), dec(tq)
-		h.QuantityS, h.AvgCostS, h.CostBasisNativeS, h.TransferredValueJPYS, h.TransferredQuantityS = qty, avg, basis, tv, tq
-		h.OpenedAt, h.UpdatedAt = parseTime(opened), parseTime(updated)
-		out = append(out, h)
-	}
-	return out, rows.Err()
-}
-
 func (s *Store) HoldingQuantityTx(ctx context.Context, tx *sql.Tx, accountID, instrumentID string) (decimal.Decimal, error) {
-	var q string
+	var q decColumn
 	err := tx.QueryRowContext(ctx, `SELECT quantity FROM holdings WHERE account_id=? AND instrument_id=?`, accountID, instrumentID).Scan(&q)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -153,7 +132,7 @@ func (s *Store) ReservedSharesOtherGroupTx(ctx context.Context, tx *sql.Tx, acco
 	defer rows.Close()
 	total := decimal.Zero
 	for rows.Next() {
-		var q string
+		var q decColumn
 		if err := rows.Scan(&q); err != nil {
 			return decimal.Zero, err
 		}
@@ -171,7 +150,7 @@ func (s *Store) ReservedPositionOtherGroupTx(ctx context.Context, tx *sql.Tx, po
 	defer rows.Close()
 	total := decimal.Zero
 	for rows.Next() {
-		var q string
+		var q decColumn
 		if err := rows.Scan(&q); err != nil {
 			return decimal.Zero, err
 		}

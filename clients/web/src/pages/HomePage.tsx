@@ -6,7 +6,7 @@ import {
   Field, Input, Select, Spinner, Tab, TabList, makeStyles, tokens,
 } from '@fluentui/react-components'
 import { AddRegular } from '@fluentui/react-icons'
-import { accounts as accountsApi, portfolio } from '../api'
+import { accounts as accountsApi, commandRejected, newIdempotencyKey, portfolio } from '../api'
 import { changeClass, formatMoney, formatPercent, modeLabel } from '../format'
 import { useApp } from '../state'
 import { ErrorNote, Kpi, PageHeader, Section } from '../components/ui'
@@ -510,14 +510,24 @@ export function HomePage() {
     setPrefsError(persisted ? null : '表示設定を保存できません')
   }
 
+  const createAttempt = useRef<{ content: string; key: string } | null>(null)
   const create = async () => {
     setBusy(true); setCreateError(null)
+    const body = { name: name.trim() || undefined, mode, initialFunds: funds, currency }
+    const content = JSON.stringify(body)
+    // The same input after a lost response is the same request, not a second account.
+    if (createAttempt.current?.content !== content) createAttempt.current = { content, key: newIdempotencyKey() }
     try {
-      const result = await accountsApi.create({ name: name.trim() || undefined, mode, initialFunds: funds, currency })
+      const result = await accountsApi.create(body, createAttempt.current.key)
+      createAttempt.current = null
       selectAccount(result.account.id); setCreating(false); setName('')
       navigate(`/accounts/${result.account.id}`)
       void refreshAccounts().catch(() => {})
-    } catch (err) { setCreateError(err instanceof Error ? err.message : '口座を作成できません') }
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : '口座を作成できません')
+      // It may have been created all the same; show the current list behind the dialog.
+      if (!commandRejected(err)) void refreshAccounts().catch(() => {})
+    }
     finally { setBusy(false) }
   }
   if (booting || (!hasAccounts && accountsStatus === 'loading')) return <Spinner label="口座を読み込み中" />

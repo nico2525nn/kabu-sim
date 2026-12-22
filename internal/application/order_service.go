@@ -42,6 +42,36 @@ type OrderInput struct {
 	ExpectedFXRate string `json:"expectedFxRate,omitempty"`
 }
 
+// orderNumbers are the numeric fields of an order, read once at the door. An
+// unreadable stop-loss must refuse the order, not place it without protection.
+type orderNumbers struct {
+	quantity, amountJPY                         decimal.Decimal
+	limitPrice, stopPrice, takeProfit, stopLoss decimal.Decimal
+	expectedPrice, expectedFXRate               decimal.Decimal
+}
+
+func (in OrderInput) numbers() (orderNumbers, error) {
+	var n orderNumbers
+	for _, f := range []struct {
+		label, text string
+		to          *decimal.Decimal
+	}{
+		{"数量", in.Quantity, &n.quantity}, {"金額", in.AmountJPY, &n.amountJPY},
+		{"指値", in.LimitPrice, &n.limitPrice}, {"逆指値", in.StopPrice, &n.stopPrice},
+		{"利確価格", in.TakeProfitPrice, &n.takeProfit}, {"損切り価格", in.StopLossPrice, &n.stopLoss},
+		{"確認した価格", in.ExpectedPrice, &n.expectedPrice}, {"確認した為替レート", in.ExpectedFXRate, &n.expectedFXRate},
+	} {
+		d, err := money.ParseNumber(f.text)
+		if err != nil || d.IsNegative() {
+			return orderNumbers{}, storage.Err("VALIDATION", f.label+"は0以上の半角数字で入力してください", 400)
+		}
+		*f.to = d
+	}
+	return n, nil
+}
+
+func (n orderNumbers) hasExit() bool { return n.takeProfit.IsPositive() || n.stopLoss.IsPositive() }
+
 type OrderEstimate struct {
 	AccountID           string   `json:"accountId"`
 	InstrumentID        string   `json:"instrumentId"`
@@ -83,19 +113,6 @@ type OrderEstimate struct {
 	Bracket             bool     `json:"bracket"`
 }
 
-type estimateContext struct {
-	account    storage.Account
-	in         storage.Instrument
-	quote      storage.Quote
-	fx         decimal.Decimal
-	estimate   trading.Estimate
-	req        trading.Request
-	marketOpen bool
-	nextOpen   time.Time
-	settle     money.Currency
-	marginPos  *storage.MarginPosition
-}
-
 func parseSide(s string) (trading.Side, error) {
 	s = strings.ToUpper(strings.TrimSpace(s))
 	if s == "BUY" || s == "SELL" {
@@ -115,12 +132,9 @@ func parseProduct(s string) (rules.Product, error) {
 	return "", storage.Err("VALIDATION", "product must be CASH or MARGIN", 400)
 }
 
-func parseEffect(s string, product rules.Product) (rules.Effect, error) {
+func parseEffect(s string) (rules.Effect, error) {
 	s = strings.ToUpper(strings.TrimSpace(s))
 	if s == "" {
-		if product == rules.Margin {
-			return rules.Open, nil
-		}
 		return rules.Open, nil
 	}
 	if s == "OPEN" || s == "CLOSE" {
@@ -129,335 +143,8 @@ func parseEffect(s string, product rules.Product) (rules.Effect, error) {
 	return "", storage.Err("VALIDATION", "effect must be OPEN or CLOSE", 400)
 }
 
-func (s *Service) buildEstimate(ctx context.Context, userID string, in OrderInput, source string) (estimateContext, error) {
-	acc, err := s.Store.AccountOwned(ctx, userID, in.AccountID)
-	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return estimateContext{}, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)
-		}
-		return estimateContext{}, err
-	}
-	if in.ExpectedVersion > 0 && acc.Version != in.ExpectedVersion {
-		return estimateContext{}, storage.Err("VERSION_CONFLICT", "口座が更新されました。再読み込みしてください。", 409)
-	}
-	instrument, err := s.instrument(ctx, in.InstrumentID)
-	if err != nil {
-		return estimateContext{}, err
-	}
-	side, err := parseSide(in.Side)
-	if err != nil {
-		return estimateContext{}, err
-	}
-	product, err := parseProduct(in.Product)
-	if err != nil {
-		return estimateContext{}, err
-	}
-	effect, err := parseEffect(in.Effect, product)
-	if err != nil {
-		return estimateContext{}, err
-	}
-	typ := trading.OrderType(strings.ToUpper(strings.TrimSpace(in.Type)))
-	if typ == "" {
-		typ = trading.Market
-	}
-	if source == "easy" {
-		typ = trading.Market
-	}
-	if !typ.Valid() {
-		return estimateContext{}, storage.Err("VALIDATION", "unsupported order type", 400)
-	}
-	hasBracket := strings.TrimSpace(in.TakeProfitPrice) != "" || strings.TrimSpace(in.StopLossPrice) != ""
-	if hasBracket && (source == "easy" || typ == trading.OCO || effect != rules.Open || (side == trading.Sell && product != rules.Margin)) {
-		return estimateContext{}, storage.Err("VALIDATION", "この注文に利確・損切りは設定できません", 400)
-	}
-	for _, exit := range []struct{ label, price string }{
-		{"利益確定", in.TakeProfitPrice}, {"損切り", in.StopLossPrice},
-	} {
-		if strings.TrimSpace(exit.price) == "" {
-			continue
-		}
-		if _, err := money.PriceTick(string(instrument.Market), exit.price); err != nil {
-			return estimateContext{}, storage.Err("INVALID_PRICE", exit.label+"の価格を確認してください", 400)
-		}
-	}
-	tif := trading.TIF(strings.ToUpper(strings.TrimSpace(in.TIF)))
-	if tif == "" {
-		tif = trading.Day
-	}
-	if !tif.Valid() {
-		return estimateContext{}, storage.Err("VALIDATION", "unsupported time in force", 400)
-	}
-	if source != "easy" && tif == trading.GTD {
-		expiry, err := time.Parse(time.RFC3339, in.ValidUntil)
-		if err != nil || !expiry.After(s.now()) {
-			return estimateContext{}, storage.Err("VALIDATION", "未来の期限を指定してください", 400)
-		}
-	}
-	settle := money.Currency(strings.ToUpper(strings.TrimSpace(in.SettlementCurrency)))
-	if !settle.Valid() {
-		if instrument.Currency == money.USD {
-			settle = money.JPY
-		} else {
-			settle = instrument.Currency
-		}
-	}
-	if instrument.Currency == money.JPY && settle != money.JPY {
-		return estimateContext{}, storage.Err("VALIDATION", "日本株は円で決済します", 400)
-	}
-	if source == "easy" && acc.Mode != rules.Easy {
-		return estimateContext{}, storage.Err("MODE_BLOCKED", "かんたん注文はかんたん口座でのみ利用できます", 409)
-	}
-	if acc.Mode == rules.Easy && product == rules.Margin && effect == rules.Open {
-		return estimateContext{}, storage.Err("MODE_BLOCKED", "かんたんでは新しい信用建玉を発注できません", 409)
-	}
-	if acc.Mode == rules.Easy && source != "easy" && !(product == rules.Margin && effect == rules.Close) {
-		return estimateContext{}, storage.Err("MODE_BLOCKED", "かんたんでは本格注文を発注できません。金額指定で注文してください。", 409)
-	}
-	quote, err := s.latestQuote(ctx, instrument.ID)
-	if err != nil {
-		return estimateContext{}, err
-	}
-	if quote.Price.IsPositive() == false {
-		return estimateContext{}, storage.Err("QUOTE_UNAVAILABLE", "有効な価格がありません", 503)
-	}
-	if product == rules.Margin && effect == rules.Open && side == trading.Sell {
-		if err := s.Rules.ValidateShort(instrument.QuoteType, quote.Price); err != nil {
-			return estimateContext{}, storage.Err("SHORT_NOT_ELIGIBLE", "この銘柄はアプリの模擬空売り対象外です", 409)
-		}
-	}
-	fx, ferr := s.fxRate(ctx)
-	if ferr != nil {
-		if instrument.Currency == money.USD || settle == money.USD {
-			return estimateContext{}, ferr
-		}
-		fx = decimal.NewFromInt(1)
-	}
-	price := quote.Price
-	if source == "easy" && !s.easyQuoteEligible(quote, instrument.Market, s.now()) {
-		return estimateContext{}, s.staleEasyQuoteErr(503, instrument.Market)
-	}
-	if typ == trading.Limit && dec(in.LimitPrice).IsPositive() {
-		price = dec(in.LimitPrice)
-	}
-	if typ == trading.Stop && dec(in.StopPrice).IsPositive() {
-		// Market estimate at current quote; stop is a trigger, not a fill price.
-		price = quote.Price
-	}
-	qty := dec(in.Quantity)
-	exactHoldingQuantity := false
-	amountJPY := dec(in.AmountJPY)
-	marketOpen, _, _, _ := s.Rules.SessionAt(instrument.Market, s.now())
-	nextOpen, _ := s.Rules.NextOpen(instrument.Market, s.now())
-	mr := s.Rules.ByMarket(instrument.Market)
-	if typ == trading.Market || typ == trading.Stop {
-		if _, err := money.PriceTick(string(instrument.Market), price.String()); err != nil && instrument.Market == rules.US {
-			// Quotes can have more precision than a cent; order prices still
-			// need a valid tick. Reject only explicit prices.
-		}
-	}
-	// Full orders always need quantity; easy buys derive it from the amount.
-	if source == "easy" && side == trading.Buy && amountJPY.IsPositive() {
-		qty = decimal.Zero
-	} else if source == "easy" && side == trading.Sell && in.SellAll {
-		exactHoldingQuantity = true
-		qty, err = s.Store.AvailableHolding(ctx, acc.ID, instrument.ID)
-		if err != nil {
-			return estimateContext{}, err
-		}
-		if !qty.IsPositive() {
-			return estimateContext{}, storage.Err("NO_POSITION", "売却できる株がありません", 409)
-		}
-	} else if source == "easy" && side == trading.Sell && amountJPY.IsPositive() {
-		qty = decimal.Zero
-	}
-	if source != "easy" && !qty.IsPositive() && product == rules.Cash && effect == rules.Close && side == trading.Sell && in.SellAll {
-		qty, _ = s.Store.AvailableHolding(ctx, acc.ID, instrument.ID)
-	}
-	var marginPos *storage.MarginPosition
-	if product == rules.Margin && effect == rules.Close {
-		if in.MarginPositionID == "" {
-			// A close order may target the only open position for this
-			// instrument; ambiguity is rejected instead of guessing.
-			positions, _ := s.Store.MarginPositions(ctx, acc.ID, false)
-			var found []storage.MarginPosition
-			for _, p := range positions {
-				if p.InstrumentID == instrument.ID {
-					found = append(found, p)
-				}
-			}
-			if len(found) != 1 {
-				return estimateContext{}, storage.Err("POSITION_REQUIRED", "返済する建玉を指定してください", 400)
-			}
-			marginPos = &found[0]
-		} else {
-			p, err := s.Store.MarginPosition(ctx, in.MarginPositionID)
-			if err != nil || p.AccountID != acc.ID || p.Status != "OPEN" || p.InstrumentID != instrument.ID {
-				return estimateContext{}, storage.Err("POSITION_NOT_FOUND", "建玉が見つかりません", 404)
-			}
-			marginPos = &p
-		}
-		if (marginPos.Side == "LONG" && side != trading.Sell) || (marginPos.Side == "SHORT" && side != trading.Buy) {
-			return estimateContext{}, storage.Err("VALIDATION", "建玉と返済方向が一致しません", 400)
-		}
-		if !qty.IsPositive() && in.SellAll {
-			qty, _ = s.Store.AvailableMarginPosition(ctx, marginPos.ID)
-		}
-		if !qty.IsPositive() {
-			return estimateContext{}, storage.Err("VALIDATION", "返済数量を指定してください", 400)
-		}
-	}
-	if qty.IsPositive() {
-		validateErr := validatePositionQuantity(qty)
-		if !exactHoldingQuantity {
-			validateErr = validateQuantity(instrument.Market, qty)
-		}
-		if validateErr != nil {
-			return estimateContext{}, validateErr
-		}
-	}
-	if source != "easy" {
-		if typ == trading.Limit {
-			if _, err := money.PriceTick(string(instrument.Market), in.LimitPrice); err != nil {
-				return estimateContext{}, storage.Err("INVALID_PRICE", err.Error(), 400)
-			}
-		}
-		if typ == trading.Stop {
-			if _, err := money.PriceTick(string(instrument.Market), in.StopPrice); err != nil {
-				return estimateContext{}, storage.Err("INVALID_PRICE", err.Error(), 400)
-			}
-		}
-	}
-	reqMode := rules.Full
-	if source == "easy" {
-		reqMode = rules.Easy
-	}
-	req := trading.Request{AccountID: acc.ID, InstrumentID: instrument.ID, Symbol: instrument.LocalSymbol, Market: instrument.Market,
-		Currency: instrument.Currency, Side: side, Product: product, Effect: effect, Type: typ, Quantity: qty, AmountJPY: amountJPY,
-		TIF: tif, LimitPrice: dec(in.LimitPrice), StopPrice: dec(in.StopPrice), TakeProfitPrice: dec(in.TakeProfitPrice),
-		StopLossPrice: dec(in.StopLossPrice), SettlementCurrency: settle, Memo: trading.TrimMemo(in.Memo), Mode: reqMode,
-		MarginPositionID: in.MarginPositionID}
-	if source == "easy" {
-		req.Type = trading.Market
-		req.Product = rules.Cash
-		req.Effect = rules.Open
-		if side == trading.Sell {
-			req.Effect = rules.Close
-		}
-	}
-	if source != "easy" && acc.Mode == rules.Easy && !(product == rules.Margin && effect == rules.Close) {
-		return estimateContext{}, storage.Err("MODE_BLOCKED", "かんたんでは本格注文を発注できません。金額指定で注文してください。", 409)
-	}
-	if req.Type == trading.OCO {
-		if req.Effect != rules.Close {
-			return estimateContext{}, storage.Err("VALIDATION", "OCOは決済・返済の注文で指定してください", 400)
-		}
-		for _, price := range []string{in.LimitPrice, in.StopPrice} {
-			if _, err := money.PriceTick(string(instrument.Market), price); err != nil {
-				return estimateContext{}, storage.Err("INVALID_PRICE", "OCOの指値・逆指値を確認してください", 400)
-			}
-		}
-		if err := validateExitPrices(quote.Price, side, req.LimitPrice, req.StopPrice); err != nil {
-			return estimateContext{}, err
-		}
-	}
-	if hasBracket {
-		exitSide := trading.Buy
-		if side == trading.Buy {
-			exitSide = trading.Sell
-		}
-		if err := validateExitPrices(quote.Price, exitSide, req.TakeProfitPrice, req.StopLossPrice); err != nil {
-			return estimateContext{}, err
-		}
-	}
-	if err := trading.ValidateRequest(req, mr.LotSize, source != "easy"); err != nil {
-		return estimateContext{}, storage.Err("VALIDATION", err.Error(), 400)
-	}
-	cashCurrency := settle
-	if product == rules.Margin {
-		cashCurrency = money.JPY
-	}
-	availCash := money.Zero(cashCurrency)
-	existingMarginDeposit := decimal.Zero
-	availQty := decimal.Zero
-	_ = s.Store.Tx(ctx, func(tx *sql.Tx) error {
-		if product == rules.Margin && effect == rules.Open {
-			existingMarginDeposit, _ = s.Store.MarginDepositTx(ctx, tx, acc.ID)
-		}
-		if cashCurrency == money.JPY {
-			a, _ := s.Store.AvailableCashTx(ctx, tx, acc.ID, money.JPY)
-			// USD cash is displayed but cannot settle a JPY order without an
-			// explicit conversion; this app does not auto-convert cash unless
-			// the order explicitly settles in JPY and the instrument is USD.
-			availCash = money.Money{Amount: a, Currency: money.JPY}
-		} else {
-			a, _ := s.Store.AvailableCashTx(ctx, tx, acc.ID, cashCurrency)
-			availCash = money.Money{Amount: a, Currency: cashCurrency}
-		}
-		if product == rules.Margin && marginPos != nil {
-			reserved, _ := s.Store.ReservedPositionTx(ctx, tx, marginPos.ID)
-			availQty = marginPos.Quantity.Sub(reserved)
-		} else if side == trading.Sell {
-			availQty, _ = s.Store.AvailableHoldingTx(ctx, tx, acc.ID, instrument.ID)
-		}
-		return nil
-	})
-	if source == "easy" && side == trading.Sell {
-		availQty, _ = s.Store.AvailableHolding(ctx, acc.ID, instrument.ID)
-	}
-	if source == "easy" && side == trading.Sell && in.SellAll {
-		req.Quantity = availQty
-		qty = availQty
-		amountJPY = qty.Mul(price).Mul(fx).Round(0)
-		req.AmountJPY = amountJPY
-	}
-	// For US JPY-settled buys, available JPY is the relevant cash; for USD
-	// settlement, USD cash is required.
-	if instrument.Currency == money.USD && settle == money.JPY && product != rules.Margin {
-		a, _ := s.Store.AvailableCash(ctx, acc.ID, money.JPY)
-		availCash = money.Money{Amount: a, Currency: money.JPY}
-	}
-	est, err := trading.EstimateOrder(trading.EstimateInput{Request: req, Price: price, FX: fx, FeePolicy: s.Rules.Fees,
-		MarginTerms: mr.Margin, ExistingMarginDepositJPY: existingMarginDeposit,
-		AvailableCash: availCash, AvailableQuantity: availQty, IsEasy: source == "easy", MarketOpen: marketOpen})
-	if err != nil {
-		return estimateContext{}, storage.Err("VALIDATION", err.Error(), 400)
-	}
-	if product == rules.Margin && effect == rules.Close && marginPos != nil && est.Quantity.IsPositive() {
-		// Show the same as-of settlement cash that executeFillTx will book.
-		// Unbooked calendar-day financing is included before the position is
-		// reduced; transfer preview uses the same projection.
-		p := *marginPos
-		if extraI, extraB, perr := s.Store.ProjectMarginAccrual(ctx, p.ID, s.now()); perr == nil {
-			p.AccruedInterestJPY = p.AccruedInterestJPY.Add(extraI)
-			p.AccruedBorrowJPY = p.AccruedBorrowJPY.Add(extraB)
-		}
-		if p.Quantity.IsPositive() {
-			dep := p.DepositJPY.Mul(est.Quantity).Div(p.Quantity).Round(4)
-			acc := p.AccruedInterestJPY.Add(p.AccruedBorrowJPY).Mul(est.Quantity).Div(p.Quantity).Round(4)
-			pnlNative := price.Sub(p.EntryPrice).Mul(est.Quantity)
-			if p.Side == "SHORT" {
-				pnlNative = p.EntryPrice.Sub(price).Mul(est.Quantity)
-			}
-			pnlRate := decimal.NewFromInt(1)
-			feeJPY := est.FeesNative.Amount
-			if instrument.Currency == money.USD {
-				pnlRate = fx
-				feeJPY = feeJPY.Mul(est.FXRate)
-			}
-			net := dep.Add(pnlNative.Mul(pnlRate)).Sub(acc).Sub(feeJPY).Round(0)
-			est.TotalJPY = money.Money{Amount: net, Currency: money.JPY}
-		}
-	}
-	return estimateContext{account: acc, in: instrument, quote: quote, fx: fx, estimate: est, req: req, marketOpen: marketOpen,
-		nextOpen: nextOpen, settle: settle, marginPos: marginPos}, nil
-}
-
 func (s *Service) EstimateOrder(ctx context.Context, userID string, in OrderInput) (OrderEstimate, error) {
-	source := "full"
-	if strings.EqualFold(in.Type, "easy") || strings.EqualFold(in.Type, "EASY") {
-		source = "easy"
-	}
-	ec, err := s.buildEstimate(ctx, userID, in, source)
+	ec, err := s.buildEstimate(ctx, userID, in, strings.EqualFold(in.Type, "easy"))
 	if err != nil {
 		return OrderEstimate{}, err
 	}
@@ -483,17 +170,17 @@ func (s *Service) estimateView(ec estimateContext, in OrderInput) OrderEstimate 
 		AvailableQuantity: est.AvailableQuantity.String(), SettlementCurrency: string(settle), CanSubmit: est.CanSubmit,
 		Reasons: est.Reasons, Policy: est.Policy, MarketOpen: ec.marketOpen, NextOpen: next,
 		TakeProfitPrice: in.TakeProfitPrice, StopLossPrice: in.StopLossPrice,
-		OCO: strings.EqualFold(in.Type, "OCO"), Bracket: dec(in.TakeProfitPrice).IsPositive() || dec(in.StopLossPrice).IsPositive()}
+		OCO: strings.EqualFold(in.Type, "OCO"), Bracket: ec.n.hasExit()}
 	if !ec.marketOpen && ec.req.Mode == rules.Full {
 		view.Reasons = append(view.Reasons, "市場時間外のため、次の通常取引に予約されます。")
 	}
 	return view
 }
 
-// PlaceEasy executes an immediate amount-based cash order. It is deliberately
-// separate from full orders: no limit/stop semantics, no margin opening.
 type IdemMeta struct{ Key, Hash, Method, Path string }
 
+// PlaceEasy executes an immediate amount-based cash order. It is deliberately
+// separate from full orders: no limit/stop semantics, no margin opening.
 func (s *Service) PlaceEasy(ctx context.Context, userID string, in OrderInput) (OrderEstimate, storage.Order, storage.Fill, error) {
 	return s.placeEasy(ctx, userID, in, nil)
 }
@@ -527,7 +214,7 @@ func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, m
 		}
 	}
 	in.Type = "easy"
-	ec, err := s.buildEstimate(ctx, userID, in, "easy")
+	ec, err := s.buildEstimate(ctx, userID, in, true)
 	if err != nil {
 		var quoteErr *storage.AppError
 		if errors.As(err, &quoteErr) && quoteErr.Code == "QUOTE_STALE" {
@@ -542,14 +229,14 @@ func (s *Service) placeEasy(ctx context.Context, userID string, in OrderInput, m
 		}
 		return s.estimateView(ec, in), storage.Order{}, storage.Fill{}, storage.Err("ORDER_NOT_SUBMITTABLE", msg, 409)
 	}
-	if (strings.TrimSpace(in.ExpectedPrice) != "" && !dec(in.ExpectedPrice).Equal(ec.quote.Price)) ||
-		(strings.TrimSpace(in.ExpectedFXRate) != "" && !dec(in.ExpectedFXRate).Equal(ec.estimate.FXRate)) {
+	if (strings.TrimSpace(in.ExpectedPrice) != "" && !ec.n.expectedPrice.Equal(ec.quote.Price)) ||
+		(strings.TrimSpace(in.ExpectedFXRate) != "" && !ec.n.expectedFXRate.Equal(ec.estimate.FXRate)) {
 		return s.estimateView(ec, in), storage.Order{}, storage.Fill{}, priceChangedErr()
 	}
 	now := s.now()
 	order := storage.Order{AccountID: ec.account.ID, InstrumentID: ec.in.ID, Symbol: ec.in.LocalSymbol, Name: ec.in.Name, Market: ec.in.Market,
 		Currency: ec.in.Currency, Side: ec.req.Side, Product: rules.Cash, Effect: ec.req.Effect, Type: trading.Market,
-		Quantity: ec.estimate.Quantity, AmountJPY: dec(in.AmountJPY), Status: trading.Active, TIF: trading.Day, Mode: rules.Easy,
+		Quantity: ec.estimate.Quantity, AmountJPY: ec.n.amountJPY, Status: trading.Active, TIF: trading.Day, Mode: rules.Easy,
 		SettlementCurrency: ec.settle, Memo: trading.TrimMemo(in.Memo), RuleProfile: s.Rules.ID, RuleVersion: s.Rules.Version,
 		CreatedAt: now, AcceptedAt: now}
 	if ec.req.Side == trading.Sell && in.SellAll {

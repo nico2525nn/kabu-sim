@@ -61,8 +61,9 @@ class ApiClient(
     suspend fun accounts(): AccountsOverview = call("GET", "/accounts")
     suspend fun account(id: String): AccountDetail = call("GET", "/accounts/$id")
     suspend fun portfolioAnalytics(range: String): PortfolioAnalytics = call("GET", "/portfolio/analytics?range=${enc(range)}")
-    suspend fun createAccount(name: String, mode: String, initialFunds: String, currency: String = "JPY"): AccountCreateResponse =
-        call("POST", "/accounts", mapOf("name" to name, "mode" to mode, "initialFunds" to initialFunds, "currency" to currency))
+    suspend fun createAccount(name: String, mode: String, initialFunds: String, currency: String = "JPY", key: String = idem()): AccountCreateResponse =
+        confirmed(call<AccountCreateResponse>("POST", "/accounts",
+            mapOf("name" to name, "mode" to mode, "initialFunds" to initialFunds, "currency" to currency), key)) { it.account.id.isNotBlank() }
     suspend fun patchAccount(id: String, body: Map<String, Any?>): AccountDetail = call("PATCH", "/accounts/$id", body)
     suspend fun deposit(id: String, currency: String, amount: String, key: String = idem()): AccountSummaryResponse =
         confirmed(call<AccountSummaryResponse>("POST", "/accounts/$id/deposits", mapOf("currency" to currency, "amount" to amount), key)) {
@@ -138,7 +139,7 @@ class ApiClient(
     }
 
     suspend fun alerts(): AlertResponse = call("GET", "/alerts")
-    suspend fun createAlert(instrumentId: String, condition: String, price: String): Alert = call("POST", "/alerts", mapOf("instrumentId" to instrumentId, "condition" to condition, "price" to price))
+    suspend fun createAlert(instrumentId: String, condition: String, price: String, key: String): Alert = call("POST", "/alerts", mapOf("instrumentId" to instrumentId, "condition" to condition, "price" to price), key)
     suspend fun removeAlert(id: String) { callUnit("DELETE", "/alerts/$id", null) }
     suspend fun notifications(unread: Boolean = false, limit: Int = 100, before: String = "", beforeId: String = ""): NotificationResponse {
         val q = buildString {

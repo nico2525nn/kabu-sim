@@ -36,14 +36,11 @@ func NormalizeWidth(s string) string {
 
 // JPListingsUpdatedAt reports when the listing file was last applied.
 func (s *Store) JPListingsUpdatedAt(ctx context.Context) (time.Time, error) {
-	var t sql.NullString
+	var t timeColumn
 	if err := s.DB.QueryRowContext(ctx, `SELECT MAX(updated_at) FROM jp_listings`).Scan(&t); err != nil {
 		return time.Time{}, err
 	}
-	if !t.Valid {
-		return time.Time{}, nil
-	}
-	return parseTime(t.String), nil
+	return parseTime(t), nil
 }
 
 // ApplyJPListings stores the listing names and gives every domestic common

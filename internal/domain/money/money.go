@@ -71,8 +71,33 @@ func Must(amount string, c Currency) Money {
 	return m
 }
 
+// ParseNumber reads a number that came from outside this process. Empty text is
+// zero, meaning "not given"; anything else that is not a plain number is an
+// error. The size is bounded because a value such as 1e999999999 is short to
+// send and takes gigabytes to compare.
+func ParseNumber(s string) (decimal.Decimal, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return decimal.Zero, nil
+	}
+	if len(s) > 64 {
+		return decimal.Zero, errors.New("number is too long")
+	}
+	d, err := decimal.NewFromString(s)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("invalid number %q: %w", s, err)
+	}
+	if d.Exponent() < -40 || d.Exponent() > 40 {
+		return decimal.Zero, fmt.Errorf("number %q is out of range", s)
+	}
+	return d, nil
+}
+
 func Parse(s string, c Currency) (Money, error) {
-	d, err := decimal.NewFromString(strings.TrimSpace(s))
+	if strings.TrimSpace(s) == "" {
+		return Money{}, errors.New("amount is empty")
+	}
+	d, err := ParseNumber(s)
 	if err != nil {
 		return Money{}, fmt.Errorf("invalid amount %q: %w", s, err)
 	}
@@ -180,50 +205,16 @@ func (f FX) Convert(m Money, target Currency) (Money, error) {
 
 func (f FX) RateString() string { return f.Rate.String() }
 
-// PriceTick validates and rounds a price according to the market's tick table.
+// PriceTick validates a price against the market's tick table.
 func PriceTick(market, value string) (decimal.Decimal, error) {
-	d, err := decimal.NewFromString(strings.TrimSpace(value))
+	d, err := ParseNumber(value)
 	if err != nil || !d.IsPositive() {
 		return decimal.Zero, errors.New("price must be a positive number")
 	}
-	var tick decimal.Decimal
-	switch market {
-	case "JP":
-		f := d.InexactFloat64()
-		switch {
-		case f <= 3000:
-			tick = decimal.NewFromInt(1)
-		case f <= 5000:
-			tick = decimal.NewFromInt(5)
-		case f <= 30000:
-			tick = decimal.NewFromInt(10)
-		case f <= 50000:
-			tick = decimal.NewFromInt(50)
-		case f <= 100000:
-			tick = decimal.NewFromInt(100)
-		case f <= 300000:
-			tick = decimal.NewFromInt(500)
-		case f <= 500000:
-			tick = decimal.NewFromInt(1000)
-		case f <= 1000000:
-			tick = decimal.NewFromInt(5000)
-		case f <= 3000000:
-			tick = decimal.NewFromInt(10000)
-		case f <= 5000000:
-			tick = decimal.NewFromInt(50000)
-		default:
-			tick = decimal.NewFromInt(100000)
-		}
-	case "US":
-		if d.LessThan(decimal.NewFromInt(1)) {
-			tick = decimal.RequireFromString("0.0001")
-		} else {
-			tick = decimal.RequireFromString("0.01")
-		}
-	default:
+	if market != "JP" && market != "US" {
 		return decimal.Zero, fmt.Errorf("unknown market %q", market)
 	}
-	if !d.Mod(tick).IsZero() {
+	if tick := TickSize(market, d); !d.Mod(tick).IsZero() {
 		return decimal.Zero, fmt.Errorf("price %s is not a multiple of tick %s for %s", d, tick, market)
 	}
 	return d, nil
@@ -236,8 +227,6 @@ func TickSize(market string, price decimal.Decimal) decimal.Decimal {
 		}
 		return decimal.RequireFromString("0.01")
 	}
-	_, _ = PriceTick("JP", price.String())
-	// Determine tick without requiring divisibility.
 	f := price.InexactFloat64()
 	switch {
 	case f <= 3000:

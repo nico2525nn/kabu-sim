@@ -106,7 +106,7 @@ function Shell({ children }: { children: React.ReactNode }) {
               {user ? <MenuItem disabled>{user.email}</MenuItem> : null}
               <MenuDivider />
               <MenuItem icon={<SettingsRegular />} onClick={() => navigate('/settings')}>設定</MenuItem>
-              {user ? <MenuItem icon={<SignOutRegular />} onClick={() => { void logout().then(() => navigate('/login')) }}>ログアウト</MenuItem> : null}
+              {user ? <MenuItem icon={<SignOutRegular />} onClick={() => { void logout().then((done) => { if (done) navigate('/login') }) }}>ログアウト</MenuItem> : null}
             </MenuList></MenuPopover>
           </Menu>
         </div>
@@ -120,17 +120,28 @@ function Shell({ children }: { children: React.ReactNode }) {
   )
 }
 
+/** Shown until it is known whether the viewer is signed in. */
+function Boot() {
+  const { bootError, retryBoot } = useApp()
+  if (!bootError) return <div className="boot">kabu-sim</div>
+  return (
+    <div className="boot" role="alert">
+      <p>{bootError}</p>
+      <Button appearance="primary" onClick={retryBoot}>再試行</Button>
+    </div>
+  )
+}
 function RequireAuth({ children }: { children: React.ReactNode }) {
-  const { user, booting } = useApp()
+  const { user, booting, bootError } = useApp()
   const location = useLocation()
-  if (booting) return <div className="boot">kabu-sim</div>
+  if (booting || bootError) return <Boot />
   if (!user) return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />
   return <>{children}</>
 }
 function PublicOnly({ children }: { children: React.ReactNode }) {
-  const { user, booting } = useApp()
+  const { user, booting, bootError } = useApp()
   const location = useLocation()
-  if (booting) return <div className="boot">kabu-sim</div>
+  if (booting || bootError) return <Boot />
   if (user) return <Navigate to={returnPath(location.state)} replace />
   return <>{children}</>
 }

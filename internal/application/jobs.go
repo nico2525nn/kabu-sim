@@ -100,9 +100,9 @@ func (s *Service) assessMargin(positions []storage.MarginPosition, qs map[string
 		}
 		g := groups[p.Market]
 		if g == nil {
-			profile, perr := s.ruleFor(p.RuleVersion)
+			profile, perr := s.marginProfile(s.ruleFor(p.RuleVersion))
 			if perr != nil {
-				profile = s.Rules
+				return marginAssessment{}, perr
 			}
 			g = &struct {
 				legs    []portfolio.MarginLeg
@@ -141,13 +141,19 @@ func (s *Service) checkMargin(ctx context.Context, acc storage.Account) (issued,
 	}
 	if len(positions) == 0 {
 		if state.CallStatus == "CALL" {
-			_ = s.Store.ClearMarginCall(ctx, acc.ID)
+			if err := s.Store.ClearMarginCall(ctx, acc.ID); err != nil {
+				return 0, 0, 0, err
+			}
 			return 0, 1, 0, nil
 		}
-		if eq, _, e := s.Store.Equity(ctx, acc.ID); e == nil && !eq.IsNegative() {
-			_ = s.Store.SetNegativeEquity(ctx, acc.ID, decimal.Zero)
+		eq, err := s.Store.Equity(ctx, acc.ID)
+		if err != nil {
+			return 0, 0, 0, err
 		}
-		return 0, 0, 0, nil
+		if eq.Known && !eq.JPY.IsNegative() {
+			err = s.Store.SetNegativeEquity(ctx, acc.ID, decimal.Zero)
+		}
+		return 0, 0, 0, err
 	}
 	if state.CallStatus == "CALL" && strings.HasPrefix(state.CallReason, "FORCED_PENDING") {
 		n, ferr := s.forceLiquidate(ctx, acc, "FORCED")
@@ -174,7 +180,9 @@ func (s *Service) checkMargin(ctx context.Context, acc storage.Account) (issued,
 	}
 	if !assessment.has {
 		if state.CallStatus == "CALL" {
-			_ = s.Store.ClearMarginCall(ctx, acc.ID)
+			if err := s.Store.ClearMarginCall(ctx, acc.ID); err != nil {
+				return issued, cleared, forced, err
+			}
 			cleared++
 		}
 		return issued, cleared, forced, nil
@@ -189,19 +197,18 @@ func (s *Service) checkMargin(ctx context.Context, acc storage.Account) (issued,
 		if derr != nil {
 			return issued, cleared, forced, derr
 		}
+		// Notify first: the notice is deduplicated, so a failure on either step is
+		// retried by the next run. The reverse order could record a call the
+		// user is never told about.
+		if _, err := s.Store.CreateNotificationDedup(ctx, acc.UserID, "MARGIN_CALL", "追証", "維持率が基準を下回りました。期限までに資金追加または返済してください。",
+			map[string]any{"accountId": acc.ID, "deadline": deadline.Format(time.RFC3339), "ratio": assessment.worst.StringFixed(4),
+				"reason": "MARGIN_MAINTENANCE"}, "margin:"+acc.ID+":"+deadline.Format("2006-01-02")); err != nil {
+			return issued, cleared, forced, fmt.Errorf("margin call notice: %w", err)
+		}
 		if err := s.Store.AddMarginCall(ctx, acc.ID, fmt.Sprintf("maintenance %.2f%% < %.2f%%", assessment.worst.Mul(decimal.NewFromInt(100)).InexactFloat64(), profile.ByMarket(assessment.worstMarket).Margin.MaintenanceRate.Mul(decimal.NewFromInt(100)).InexactFloat64()), string(assessment.worstMarket), deadline); err != nil {
 			return issued, cleared, forced, err
 		}
-		ub := ""
-		_ = s.Store.Tx(ctx, func(tx *sql.Tx) error {
-			return tx.QueryRowContext(ctx, `SELECT user_id FROM accounts WHERE id=?`, acc.ID).Scan(&ub)
-		})
-		if ub != "" {
-			s.Store.CreateNotificationDedup(ctx, ub, "MARGIN_CALL", "追証", "維持率が基準を下回りました。期限までに資金追加または返済してください。",
-				map[string]any{"accountId": acc.ID, "deadline": deadline.Format(time.RFC3339), "ratio": assessment.worst.StringFixed(4),
-					"reason": "MARGIN_MAINTENANCE"}, "margin:"+acc.ID+":"+deadline.Format("2006-01-02"))
-			s.PublishUser(ub, "margin.call", map[string]any{"accountId": acc.ID, "deadline": deadline.Format(time.RFC3339)})
-		}
+		s.PublishUser(acc.UserID, "margin.call", map[string]any{"accountId": acc.ID, "deadline": deadline.Format(time.RFC3339)})
 		issued++
 		return issued, cleared, forced, nil
 	}
@@ -210,154 +217,6 @@ func (s *Service) checkMargin(ctx context.Context, acc storage.Account) (issued,
 		return issued, cleared, n, ferr
 	}
 	return issued, cleared, forced, nil
-}
-
-func (s *Service) topUpMargin(ctx context.Context, acc storage.Account, market rules.Market, required decimal.Decimal, maxAmount decimal.Decimal, positions []storage.MarginPosition, qs map[string]storage.Quote) (decimal.Decimal, error) {
-	if !required.IsPositive() {
-		return decimal.Zero, nil
-	}
-	available, err := s.Store.AvailableCash(ctx, acc.ID, money.JPY)
-	if err != nil {
-		return decimal.Zero, err
-	}
-	if !available.IsPositive() {
-		return decimal.Zero, nil
-	}
-	allocate := decimal.Min(decimal.Min(required, available), maxAmount)
-	if !allocate.IsPositive() {
-		return decimal.Zero, nil
-	}
-	fx, _ := s.fxRate(ctx)
-	weights := []struct {
-		p storage.MarginPosition
-		w decimal.Decimal
-	}{}
-	totalWeight := decimal.Zero
-	for _, p := range positions {
-		if p.Market != market || p.Status != "OPEN" {
-			continue
-		}
-		q, ok := qs[p.InstrumentID]
-		if !ok {
-			continue
-		}
-		rate := decimal.NewFromInt(1)
-		if p.Currency == money.USD {
-			rate = fx
-		}
-		w := q.Price.Mul(p.Quantity).Mul(rate)
-		weights = append(weights, struct {
-			p storage.MarginPosition
-			w decimal.Decimal
-		}{p, w})
-		totalWeight = totalWeight.Add(w)
-	}
-	if !totalWeight.IsPositive() {
-		return decimal.Zero, nil
-	}
-	remaining := allocate
-	err = s.Store.Tx(ctx, func(tx *sql.Tx) error {
-		for i, item := range weights {
-			part := allocate.Mul(item.w).Div(totalWeight).Round(0)
-			if i == len(weights)-1 {
-				part = remaining
-			}
-			part = decimal.Min(part, remaining)
-			if part.IsZero() {
-				continue
-			}
-			p, perr := s.Store.MarginPositionTx(ctx, tx, item.p.ID)
-			if perr != nil {
-				return perr
-			}
-			p.DepositJPY = p.DepositJPY.Add(part)
-			if p.TransferCount > 0 {
-				// New collateral is new funding for a transferred position, not
-				// investment performance.
-				p.TransferredValueJPY = p.TransferredValueJPY.Add(part)
-			}
-			if perr := s.Store.UpdateMarginPositionTx(ctx, tx, p); perr != nil {
-				return perr
-			}
-			if perr := s.Store.AddCashTx(ctx, tx, acc.ID, money.JPY, part.Neg(), "MARGIN_COLLATERAL", p.ID); perr != nil {
-				return perr
-			}
-			seq, seqErr := s.Store.NextAuditSeqTx(ctx, tx)
-			if seqErr != nil {
-				return seqErr
-			}
-			if _, perr := tx.ExecContext(ctx, `INSERT INTO margin_collateral_events(id,position_id,account_id,amount_jpy,ref_id,operation_seq,event_at) VALUES(?,?,?,?,?,?,?)`,
-				storage.NewID("mce"), p.ID, acc.ID, part.String(), "margin_collateral", seq, s.now().Format(time.RFC3339Nano)); perr != nil {
-				return perr
-			}
-			remaining = remaining.Sub(part)
-		}
-		return nil
-	})
-	if err != nil {
-		return decimal.Zero, err
-	}
-	return allocate.Sub(remaining), nil
-}
-
-// topUpFromDeposit allocates only the freshly deposited amount to margin
-// collateral. Pre-existing free cash is not silently converted by a call
-// check; the user sees an explicit deposit/top-up.
-func (s *Service) topUpFromDeposit(ctx context.Context, acc storage.Account, depositJPY decimal.Decimal) error {
-	positions, err := s.Store.MarginPositions(ctx, acc.ID, false)
-	if err != nil || len(positions) == 0 {
-		return err
-	}
-	ids := []string{}
-	for _, p := range positions {
-		ids = append(ids, p.InstrumentID)
-	}
-	qs, _ := s.Store.Quotes(ctx, ids)
-	fx, _ := s.fxRate(ctx)
-	budget := depositJPY
-	for _, mk := range []rules.Market{rules.JP, rules.US} {
-		var legs []portfolio.MarginLeg
-		for _, p := range positions {
-			if p.Market != mk {
-				continue
-			}
-			q, ok := qs[p.InstrumentID]
-			if !ok {
-				continue
-			}
-			rate := decimal.NewFromInt(1)
-			if p.Currency == money.USD {
-				rate = fx
-			}
-			legs = append(legs, portfolio.MarginLeg{Side: p.Side, Quantity: p.Quantity, EntryPrice: p.EntryPrice, CurrentPrice: q.Price, FX: rate, DepositJPY: p.DepositJPY, AccruedFeesJPY: p.AccruedInterestJPY.Add(p.AccruedBorrowJPY), Market: string(p.Market)})
-		}
-		if len(legs) == 0 {
-			continue
-		}
-		sum := portfolio.MarginValue(legs)
-		profile := s.Rules
-		for _, p := range positions {
-			if p.Market == mk && p.RuleVersion != "" {
-				if pf, perr := s.ruleFor(p.RuleVersion); perr == nil {
-					profile = pf
-				}
-				break
-			}
-		}
-		terms := profile.ByMarket(mk).Margin
-		if sum.MaintenanceRatio.LessThan(terms.MaintenanceRate) {
-			required := terms.MaintenanceRate.Mul(sum.GrossExposureJPY).Sub(sum.EquityJPY)
-			allocated, aerr := s.topUpMargin(ctx, acc, mk, required, budget, positions, qs)
-			if aerr != nil {
-				return aerr
-			}
-			budget = budget.Sub(allocated)
-			if !budget.IsPositive() {
-				break
-			}
-		}
-	}
-	return nil
 }
 
 func (s *Service) forceLiquidate(ctx context.Context, acc storage.Account, reason string) (int, error) {
@@ -446,13 +305,13 @@ func (s *Service) forceLiquidate(ctx context.Context, acc storage.Account, reaso
 		return 0, err
 	}
 	for _, p := range liquidated {
-		s.Store.CreateNotification(ctx, acc.UserID, "FORCED_LIQUIDATION", "強制返済",
+		s.notify(ctx, acc.UserID, "FORCED_LIQUIDATION", "強制返済",
 			fmt.Sprintf("%s の建玉を強制返済しました。", p.Symbol), map[string]any{"accountId": acc.ID, "positionId": p.ID, "reason": reason})
 	}
-	if equity, _, eerr := s.Store.Equity(ctx, acc.ID); eerr != nil {
+	if equity, eerr := s.Store.Equity(ctx, acc.ID); eerr != nil {
 		return len(liquidated), fmt.Errorf("read equity after forced liquidation: %w", eerr)
-	} else if equity.IsNegative() {
-		if serr := s.Store.SetNegativeEquity(ctx, acc.ID, equity.Abs()); serr != nil {
+	} else if equity.Known && equity.JPY.IsNegative() {
+		if serr := s.Store.SetNegativeEquity(ctx, acc.ID, equity.JPY.Abs()); serr != nil {
 			return len(liquidated), fmt.Errorf("record negative equity: %w", serr)
 		}
 	}
@@ -614,7 +473,7 @@ func (s *Service) maintainOrders(ctx context.Context, acc storage.Account) (expi
 			if changed {
 				expired++
 				s.PublishUser(acc.UserID, "order.updated", map[string]any{"orderId": o.ID, "status": "EXPIRED", "accountId": acc.ID})
-				s.Store.CreateNotification(ctx, acc.UserID, "ORDER_EXPIRED", "注文失効", fmt.Sprintf("%s（%s）の%s注文が期限切れで失効しました", s.instrumentLabel(ctx, o.InstrumentID, o.Symbol), o.Symbol, tradeVerb(o)),
+				s.notify(ctx, acc.UserID, "ORDER_EXPIRED", "注文失効", fmt.Sprintf("%s（%s）の%s注文が期限切れで失効しました", s.instrumentLabel(ctx, o.InstrumentID, o.Symbol), o.Symbol, tradeVerb(o)),
 					map[string]any{"orderId": o.ID, "accountId": acc.ID})
 			}
 			continue
@@ -648,7 +507,6 @@ func (s *Service) maintainOrders(ctx context.Context, acc storage.Account) (expi
 	return
 }
 
-func accMarket(a storage.Account) rules.Market { return rules.JP }
 func parentFilled(ctx context.Context, s *Service, id string) bool {
 	p, err := s.Store.Order(ctx, id)
 	return err == nil && p.Status == trading.Filled
@@ -659,8 +517,13 @@ func (s *Service) RunDailyNotifications(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, uid := range users {
-		settings, _ := s.Store.Settings(ctx, uid)
+		settings, err := s.Store.Settings(ctx, uid)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("settings %s: %w", uid, err))
+			continue
+		}
 		loc := time.UTC
 		if l, err := time.LoadLocation(settings.Timezone); err == nil {
 			loc = l
@@ -671,13 +534,14 @@ func (s *Service) RunDailyNotifications(ctx context.Context) error {
 		}
 		ov, err := s.Accounts(ctx, uid)
 		if err != nil {
+			errs = append(errs, fmt.Errorf("accounts %s: %w", uid, err))
 			continue
 		}
 		key := "daily:" + local.Format("2006-01-02")
 		body := fmt.Sprintf("総資産 ¥%s / 運用損益 ¥%s", ov.TotalAssetsJPY, ov.TotalInvestmentPNLJPY)
-		s.Store.CreateNotificationDedup(ctx, uid, "DAILY_SUMMARY", "日次サマリー", body, map[string]any{"date": local.Format("2006-01-02")}, key)
+		s.notifyOnce(ctx, uid, "DAILY_SUMMARY", "日次サマリー", body, map[string]any{"date": local.Format("2006-01-02")}, key)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Service) RunHeldEvents(ctx context.Context) error {
@@ -685,16 +549,26 @@ func (s *Service) RunHeldEvents(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, iid := range ids {
 		users, err := s.Store.UserIDsHoldingInstrument(ctx, iid)
-		if err != nil || len(users) == 0 {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("holders %s: %w", iid, err))
+			continue
+		}
+		if len(users) == 0 {
+			continue
+		}
+		in, err := s.Store.Instrument(ctx, iid)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("instrument %s: %w", iid, err))
 			continue
 		}
 		ev, err := s.InstrumentEvents(ctx, iid)
 		if err != nil {
+			errs = append(errs, fmt.Errorf("events %s: %w", iid, err))
 			continue
 		}
-		in, _ := s.Store.Instrument(ctx, iid)
 		for _, section := range []string{"earnings", "dividends"} {
 			list, _ := ev[section].([]map[string]any)
 			for _, e := range list {
@@ -718,11 +592,11 @@ func (s *Service) RunHeldEvents(ctx context.Context) error {
 				}
 				for _, uid := range users {
 					key := fmt.Sprintf("event:%s:%s:%s:%s", kind, iid, date, uid)
-					s.Store.CreateNotificationDedup(ctx, uid, kind, title, fmt.Sprintf("%s: %s", in.LocalSymbol, date),
+					s.notifyOnce(ctx, uid, kind, title, fmt.Sprintf("%s: %s", in.LocalSymbol, date),
 						map[string]any{"instrumentId": iid, "date": date, "noCashCreated": true}, key)
 				}
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

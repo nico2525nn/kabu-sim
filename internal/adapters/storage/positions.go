@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -24,11 +25,11 @@ func (s *Store) CashTx(ctx context.Context, tx *sql.Tx, accountID string, ccy mo
 // fees are capitalized in the average cost.
 func (s *Store) BuyHoldingTx(ctx context.Context, tx *sql.Tx, accountID string, in Instrument, qty, price, feesNative decimal.Decimal, refID string) (string, decimal.Decimal, error) {
 	now := s.now()
-	var id, existingQty, avg string
+	var id string
+	var existingQty, avg decColumn
 	err := tx.QueryRowContext(ctx, `SELECT id,quantity,avg_cost FROM holdings WHERE account_id=? AND instrument_id=?`, accountID, in.ID).Scan(&id, &existingQty, &avg)
 	if errors.Is(err, sql.ErrNoRows) {
 		id = NewID("hld")
-		existingQty, avg = "0", "0"
 	} else if err != nil {
 		return "", decimal.Zero, err
 	}
@@ -55,7 +56,8 @@ func (s *Store) BuyHoldingTx(ctx context.Context, tx *sql.Tx, accountID string, 
 // sells keep no zero-quantity row.
 func (s *Store) SellHoldingTx(ctx context.Context, tx *sql.Tx, accountID string, in Instrument, qty, price, feesNative decimal.Decimal, refID string) (decimal.Decimal, error) {
 	now := s.now()
-	var id, existingQty, avg, tq, tv string
+	var id string
+	var tq, existingQty, tv, avg decColumn
 	err := tx.QueryRowContext(ctx, `SELECT id,quantity,avg_cost,transferred_quantity,transferred_value_jpy FROM holdings WHERE account_id=? AND instrument_id=?`, accountID, in.ID).Scan(&id, &existingQty, &avg, &tq, &tv)
 	if errors.Is(err, sql.ErrNoRows) {
 		return decimal.Zero, money.ErrInsufficientQuantity
@@ -179,18 +181,18 @@ func (s *Store) marginAccrualFor(p MarginPosition, profile rules.RuleSet, last, 
 	return decimal.Zero, jpy, nil
 }
 
-func (s *Store) profileForRuleVersion(ctx context.Context, tx *sql.Tx, version string) rules.RuleSet {
+// profileForRuleVersion falls back to the current rules only for a version that
+// was never recorded; a failed read must not reprice the position.
+func (s *Store) profileForRuleVersion(ctx context.Context, q querier, version string) (rules.RuleSet, error) {
 	if version == "" {
-		return s.Rules
+		return s.Rules, nil
 	}
-	if tx != nil {
-		if p, err := s.RuleProfileTx(ctx, tx, version); err == nil {
-			return p
-		}
-	} else if p, err := s.RuleProfile(version); err == nil {
-		return p
+	p, err := ruleProfile(ctx, q, version)
+	if errors.Is(err, ErrNotFound) {
+		slog.Warn("rule profile not recorded, using current rules", "version", version)
+		return s.Rules, nil
 	}
-	return s.Rules
+	return p, err
 }
 
 // ProjectMarginAccrual returns the unbooked calendar-day financing cost at the
@@ -201,11 +203,15 @@ func (s *Store) ProjectMarginAccrual(ctx context.Context, positionID string, at 
 	if err != nil {
 		return decimal.Zero, decimal.Zero, err
 	}
-	var last string
-	if err := s.DB.QueryRow(`SELECT COALESCE(interest_last_accrued_at,opened_at) FROM margin_positions WHERE id=?`, positionID).Scan(&last); err != nil {
+	var last timeColumn
+	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(interest_last_accrued_at,opened_at) FROM margin_positions WHERE id=?`, positionID).Scan(&last); err != nil {
 		return decimal.Zero, decimal.Zero, err
 	}
-	return s.marginAccrualFor(p, s.profileForRuleVersion(ctx, nil, p.RuleVersion), parseTime(last), at)
+	profile, err := s.profileForRuleVersion(ctx, s.DB, p.RuleVersion)
+	if err != nil {
+		return decimal.Zero, decimal.Zero, err
+	}
+	return s.marginAccrualFor(p, profile, parseTime(last), at)
 }
 
 func (s *Store) accrueMarginPositionAsOfTx(ctx context.Context, tx *sql.Tx, positionID string, at time.Time) (MarginPosition, bool, error) {
@@ -216,11 +222,15 @@ func (s *Store) accrueMarginPositionAsOfTx(ctx context.Context, tx *sql.Tx, posi
 	if p.Status != "OPEN" {
 		return p, false, nil
 	}
-	var last string
+	var last timeColumn
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(interest_last_accrued_at,opened_at) FROM margin_positions WHERE id=?`, positionID).Scan(&last); err != nil {
 		return MarginPosition{}, false, err
 	}
-	interest, borrow, err := s.marginAccrualFor(p, s.profileForRuleVersion(ctx, tx, p.RuleVersion), parseTime(last), at)
+	profile, err := s.profileForRuleVersion(ctx, tx, p.RuleVersion)
+	if err != nil {
+		return MarginPosition{}, false, err
+	}
+	interest, borrow, err := s.marginAccrualFor(p, profile, parseTime(last), at)
 	if err != nil || (interest.IsZero() && borrow.IsZero()) {
 		return p, false, err
 	}

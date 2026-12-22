@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.kabusim.app.AppGraph
 import com.kabusim.app.data.AccountSummary
+import com.kabusim.app.data.ApiClient
 import com.kabusim.app.data.PortfolioActivity
 import com.kabusim.app.data.PortfolioAllocation
 import com.kabusim.app.data.PortfolioAnalytics
@@ -388,6 +389,8 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState, nav: NavController) {
         }
         if (state.error != null) item { ErrorBox(state.error) }
     }
+    // Kept outside the dialog: the same input after a lost response reuses its key.
+    var createAttempt by remember { mutableStateOf<Pair<List<String>, String>?>(null) }
     if (createOpen) {
         var name by remember { mutableStateOf("") }
         var mode by remember { mutableStateOf("EASY") }
@@ -408,9 +411,12 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState, nav: NavController) {
             confirmButton = {
                 TextButton(enabled = !busy, onClick = {
                     busy = true; error = null
+                    val input = listOf(name.ifBlank { "口座" }, mode, funds)
+                    val attempt = createAttempt?.takeIf { it.first == input } ?: (input to ApiClient.idem())
+                    createAttempt = attempt
                     scope.launch {
-                        runCatching { AppGraph.api.createAccount(name.ifBlank { "口座" }, mode, funds) }
-                            .onSuccess { created -> createOpen = false; vm.select(created.account.id); vm.refreshAll(); nav.navigate("account/${created.account.id}") }
+                        runCatching { AppGraph.api.createAccount(input[0], input[1], input[2], key = attempt.second) }
+                            .onSuccess { created -> createAttempt = null; createOpen = false; vm.select(created.account.id); vm.refreshAll(); nav.navigate("account/${created.account.id}") }
                             .onFailure { error = it.message ?: "作成できません" }
                         busy = false
                     }

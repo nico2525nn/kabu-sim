@@ -110,7 +110,7 @@ export function SettingsPage() {
           <Section title="データ" label="データ">
             <div className="toolbar">
               <Link className="fui-Button-like" to="/journal">メモを開く</Link>
-              <Button variant="danger" onClick={() => void logout().then(() => navigate('/login'))}>ログアウト</Button>
+              <Button variant="danger" onClick={() => void logout().then((done) => { if (done) navigate('/login') })}>ログアウト</Button>
             </div>
           </Section>
         </div>

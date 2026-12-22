@@ -137,7 +137,7 @@ a.cell-link:hover .cell-title { color: var(--colorBrandForeground1); text-decora
 .nav-rail[aria-current="page"]::before { content: ""; position: absolute; left: -4px; top: 16px; bottom: 16px; width: 3px; border-radius: 2px; background: var(--colorBrandStroke1); }
 .app-main { flex: 1; min-width: 0; padding: 20px var(--page-pad) 40px; }
 .app-bottom-nav { display: none; }
-.boot { min-height: 100vh; display: grid; place-items: center; color: var(--colorNeutralForeground3); font-weight: 600; }
+.boot { min-height: 100vh; display: grid; place-items: center; align-content: center; gap: 16px; color: var(--colorNeutralForeground3); font-weight: 600; }
 .skip-link { position: fixed; left: 16px; top: 8px; z-index: 200; transform: translateY(-200%); background: var(--colorNeutralBackground1); border: 1px solid var(--colorNeutralStroke1); border-radius: 4px; padding: 8px 12px; }
 .skip-link:focus { transform: none; }
 

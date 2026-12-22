@@ -59,35 +59,27 @@ func (s *Store) CreateUser(ctx context.Context, email, passwordHash string) (Use
 
 func (s *Store) UserByEmail(ctx context.Context, email string) (User, error) {
 	var u User
-	var created string
-	var disabled sql.NullString
+	var created, disabled timeColumn
 	err := s.DB.QueryRowContext(ctx, `SELECT id,email,password_hash,created_at,disabled_at FROM users WHERE email=?`, NormalizeEmail(email)).
 		Scan(&u.ID, &u.Email, &u.PasswordHash, &created, &disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
 	u.CreatedAt = parseTime(created)
-	if disabled.Valid {
-		t := parseTime(disabled.String)
-		u.DisabledAt = &t
-	}
+	u.DisabledAt = disabled.ptr()
 	return u, err
 }
 
 func (s *Store) UserByID(ctx context.Context, id string) (User, error) {
 	var u User
-	var created string
-	var disabled sql.NullString
+	var created, disabled timeColumn
 	err := s.DB.QueryRowContext(ctx, `SELECT id,email,password_hash,created_at,disabled_at FROM users WHERE id=?`, id).
 		Scan(&u.ID, &u.Email, &u.PasswordHash, &created, &disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
 	u.CreatedAt = parseTime(created)
-	if disabled.Valid {
-		t := parseTime(disabled.String)
-		u.DisabledAt = &t
-	}
+	u.DisabledAt = disabled.ptr()
 	return u, err
 }
 
@@ -116,8 +108,7 @@ func truncate(s string, n int) string {
 func (s *Store) SessionByTokenHash(ctx context.Context, hash string) (Session, User, error) {
 	var sess Session
 	var u User
-	var created, expires, last, ucreated string
-	var revoked, disabled sql.NullString
+	var created, expires, last, ucreated, revoked, disabled timeColumn
 	err := s.DB.QueryRowContext(ctx, `SELECT s.id,s.user_id,s.token_hash,s.created_at,s.expires_at,s.last_seen_at,s.user_agent,s.ip,s.revoked_at,
 		u.id,u.email,u.password_hash,u.created_at,u.disabled_at
 		FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`, hash).
@@ -131,14 +122,8 @@ func (s *Store) SessionByTokenHash(ctx context.Context, hash string) (Session, U
 	}
 	sess.CreatedAt, sess.ExpiresAt, sess.LastSeenAt = parseTime(created), parseTime(expires), parseTime(last)
 	u.CreatedAt = parseTime(ucreated)
-	if revoked.Valid {
-		t := parseTime(revoked.String)
-		sess.RevokedAt = &t
-	}
-	if disabled.Valid {
-		t := parseTime(disabled.String)
-		u.DisabledAt = &t
-	}
+	sess.RevokedAt = revoked.ptr()
+	u.DisabledAt = disabled.ptr()
 	now := s.now()
 	if sess.RevokedAt != nil || u.DisabledAt != nil || !sess.ExpiresAt.After(now) {
 		return Session{}, User{}, ErrNotFound
@@ -160,16 +145,12 @@ func (s *Store) ListSessions(ctx context.Context, userID string) ([]Session, err
 	out := []Session{}
 	for rows.Next() {
 		var x Session
-		var created, expires, last string
-		var revoked sql.NullString
+		var created, expires, last, revoked timeColumn
 		if err := rows.Scan(&x.ID, &x.UserID, &created, &expires, &last, &x.UserAgent, &x.IP, &revoked); err != nil {
 			return nil, err
 		}
 		x.CreatedAt, x.ExpiresAt, x.LastSeenAt = parseTime(created), parseTime(expires), parseTime(last)
-		if revoked.Valid {
-			t := parseTime(revoked.String)
-			x.RevokedAt = &t
-		}
+		x.RevokedAt = revoked.ptr()
 		out = append(out, x)
 	}
 	return out, rows.Err()
@@ -211,7 +192,8 @@ func readSettings(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, userID string) (Settings, error) {
 	var x Settings
-	var updated, notif string
+	var notif string
+	var updated timeColumn
 	err := db.QueryRowContext(ctx, `SELECT user_id,density,notifications_json,daily_summary,timezone,updated_at FROM user_settings WHERE user_id=?`, userID).
 		Scan(&x.UserID, &x.Density, &notif, &x.DailySummary, &x.Timezone, &updated)
 	if errors.Is(err, sql.ErrNoRows) {

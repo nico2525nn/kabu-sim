@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/mail"
 	"regexp"
 	"strings"
@@ -77,6 +78,16 @@ func (s *Service) ruleFor(version string) (rules.RuleSet, error) {
 		return s.Store.Rules, nil
 	}
 	return rules.RuleSet{}, err
+}
+
+// marginProfile lets a position whose rule version was never recorded use the
+// current rules. A failed read is returned instead of repricing the position.
+func (s *Service) marginProfile(profile rules.RuleSet, err error) (rules.RuleSet, error) {
+	if errors.Is(err, storage.ErrNotFound) {
+		slog.Warn("rule profile not recorded, using current rules")
+		return s.Rules, nil
+	}
+	return profile, err
 }
 
 func New(st *storage.Store, collector *marketprovider.Client) *Service {
@@ -255,7 +266,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (AuthResult, e
 	}
 	funds := decimal.NewFromInt(2000000)
 	if strings.TrimSpace(in.InitialFunds) != "" {
-		d, err := decimal.NewFromString(in.InitialFunds)
+		d, err := money.ParseNumber(in.InitialFunds)
 		if err != nil || d.IsNegative() {
 			return AuthResult{}, storage.Err("VALIDATION", "初期資金は0以上の半角数字で入力してください", 400)
 		}
@@ -275,7 +286,10 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (AuthResult, e
 	}
 	acc, err := s.Store.CreateAccount(ctx, user.ID, accName, in.Mode, money.Money{Amount: funds, Currency: in.InitialCurrency})
 	if err != nil {
-		_ = s.Store.DeleteUser(context.Background(), user.ID)
+		if derr := s.Store.DeleteUser(context.WithoutCancel(ctx), user.ID); derr != nil {
+			// The address stays taken by a user without an account.
+			slog.Error("roll back registration", "user", user.ID, "error", derr)
+		}
 		return AuthResult{}, err
 	}
 	sess, token, err := s.newSession(ctx, user.ID, "", "")
@@ -364,14 +378,6 @@ func (s *Service) ChangePassword(ctx context.Context, userID, sessionID, current
 
 // ---- helpers ----
 
-func dec(s string) decimal.Decimal {
-	d, err := decimal.NewFromString(strings.TrimSpace(s))
-	if err != nil {
-		return decimal.Zero
-	}
-	return d
-}
-
 func decs(d decimal.Decimal) string { return d.String() }
 
 func (s *Service) latestQuote(ctx context.Context, instrumentID string) (storage.Quote, error) {
@@ -387,13 +393,7 @@ func (s *Service) latestQuote(ctx context.Context, instrumentID string) (storage
 
 func (s *Service) fxRate(ctx context.Context) (decimal.Decimal, error) {
 	r, _, err := s.Store.LatestFX(ctx)
-	if err != nil {
-		return decimal.Zero, err
-	}
-	if !r.IsPositive() {
-		return decimal.Zero, storage.Err("FX_UNAVAILABLE", "為替レートを取得できません。しばらくしてからやり直してください", 503)
-	}
-	return r, nil
+	return r, err
 }
 
 func (s *Service) instrument(ctx context.Context, id string) (storage.Instrument, error) {
@@ -420,7 +420,7 @@ func validatePositionQuantity(q decimal.Decimal) error {
 	if !q.IsPositive() {
 		return storage.Err("VALIDATION", "数量は正の数にしてください", 400)
 	}
-	if q.Abs().GreaterThan(dec(storage.MaxQuantity)) {
+	if q.Abs().GreaterThan(storage.MaxQuantity) {
 		return storage.Err("QUANTITY_LIMIT", "数量が上限を超えています", 400)
 	}
 	return nil

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -21,19 +20,25 @@ import (
 func (s *Service) finalizeDepositTx(ctx context.Context, tx *sql.Tx, acc storage.Account, amount money.Money) ([]byte, error) {
 	depositJPY := amount.Amount
 	if amount.Currency == money.USD {
-		if fx, _, err := s.Store.LatestFXTx(ctx, tx); err == nil {
-			depositJPY = amount.Amount.Mul(fx)
+		fx, err := s.Store.FXRateTx(ctx, tx)
+		if err != nil {
+			return nil, err
 		}
+		depositJPY = amount.Amount.Mul(fx)
 	}
 	if err := s.topUpFromDepositTx(ctx, tx, acc, depositJPY.Round(0)); err != nil {
 		return nil, err
 	}
-	if eq, _, err := s.Store.EquityTx(ctx, tx, acc.ID); err == nil && !eq.IsNegative() {
+	eq, err := s.Store.EquityTx(ctx, tx, acc.ID)
+	if err != nil {
+		return nil, err
+	}
+	if eq.Known && !eq.JPY.IsNegative() {
 		if err := s.Store.SetNegativeEquityTx(ctx, tx, acc.ID, decimal.Zero); err != nil {
 			return nil, err
 		}
 	}
-	sum, err := s.buildAccountSummaryTx(ctx, tx, acc)
+	sum, err := s.accountSummaryTx(ctx, tx, acc)
 	if err != nil {
 		return nil, err
 	}
@@ -59,12 +64,18 @@ func (s *Service) topUpFromDepositTx(ctx context.Context, tx *sql.Tx, acc storag
 	if err != nil {
 		return err
 	}
-	fx, _ := s.Store.FXRateTx(ctx, tx)
+	// A deposit is accepted before the first FX rate arrives; USD positions
+	// cannot be valued then and are left to the maintenance check. Any other
+	// failure aborts the deposit.
+	fx, fxErr := s.Store.FXRateTx(ctx, tx)
+	if fxErr != nil && !storage.FXUnavailable(fxErr) {
+		return fxErr
+	}
 	budget := depositJPY
 	for _, mk := range []rules.Market{rules.JP, rules.US} {
 		var legs []portfolio.MarginLeg
 		for _, p := range positions {
-			if p.Market != mk {
+			if p.Market != mk || (p.Currency == money.USD && fxErr != nil) {
 				continue
 			}
 			q, ok := qs[p.InstrumentID]
@@ -84,8 +95,8 @@ func (s *Service) topUpFromDepositTx(ctx context.Context, tx *sql.Tx, acc storag
 		profile := s.Rules
 		for _, p := range positions {
 			if p.Market == mk && p.RuleVersion != "" {
-				if pf, perr := s.Store.RuleProfileTx(ctx, tx, p.RuleVersion); perr == nil {
-					profile = pf
+				if profile, err = s.marginProfile(s.ruleForTx(ctx, tx, p.RuleVersion)); err != nil {
+					return err
 				}
 				break
 			}
@@ -182,163 +193,4 @@ func (s *Service) topUpMarginTx(ctx context.Context, tx *sql.Tx, acc storage.Acc
 		remaining = remaining.Sub(part)
 	}
 	return allocate.Sub(remaining), nil
-}
-
-func (s *Service) buildAccountSummaryTx(ctx context.Context, tx *sql.Tx, acc storage.Account) (AccountSummary, error) {
-	cash, err := s.Store.CashBalancesTx(ctx, tx, acc.ID)
-	if err != nil {
-		return AccountSummary{}, err
-	}
-	holdings, err := s.Store.HoldingsTx(ctx, tx, acc.ID)
-	if err != nil {
-		return AccountSummary{}, err
-	}
-	positions, err := s.Store.MarginPositionsTx(ctx, tx, acc.ID)
-	if err != nil {
-		return AccountSummary{}, err
-	}
-	ids := map[string]bool{}
-	for _, h := range holdings {
-		ids[h.InstrumentID] = true
-	}
-	for _, p := range positions {
-		ids[p.InstrumentID] = true
-	}
-	idList := []string{}
-	for id := range ids {
-		idList = append(idList, id)
-	}
-	quotes, err := s.Store.QuotesTx(ctx, tx, idList)
-	if err != nil {
-		return AccountSummary{}, err
-	}
-	fx, fxAt, ferr := s.Store.LatestFXTx(ctx, tx)
-	if ferr != nil {
-		fx, fxAt = decimal.NewFromInt(1), time.Time{}
-	}
-	fallback := false
-	asOf := fxAt
-	if asOf.IsZero() {
-		asOf = s.now()
-	}
-	cashViews := []CashView{}
-	cashJPY := decimal.Zero
-	for _, c := range cash {
-		rate := decimal.NewFromInt(1)
-		if c.Currency == money.USD {
-			rate = fx
-			fallback = fallback || (ferr != nil && !c.Amount.IsZero())
-		}
-		val := c.Amount.Mul(rate).Round(0)
-		cashJPY = cashJPY.Add(val)
-		cashViews = append(cashViews, CashView{Currency: c.Currency, Amount: c.Amount.StringFixed(c.Currency.Scale()), ValueJPY: val.StringFixed(0)})
-	}
-	holdingsJPY, holdingsPNL := decimal.Zero, decimal.Zero
-	for _, h := range holdings {
-		price := h.AvgCost
-		if q, ok := quotes[h.InstrumentID]; ok && q.Price.IsPositive() {
-			price = q.Price
-			fallback = fallback || q.Stale
-			if q.MarketTime.After(asOf) {
-				asOf = q.MarketTime
-			}
-		} else {
-			fallback = true
-		}
-		rate := decimal.NewFromInt(1)
-		if h.Currency == money.USD {
-			rate = fx
-			fallback = fallback || ferr != nil
-		}
-		holdingsJPY = holdingsJPY.Add(h.Quantity.Mul(price).Mul(rate).Round(0))
-		holdingsPNL = holdingsPNL.Add(h.Quantity.Mul(price.Sub(h.AvgCost)).Mul(rate).Round(0))
-	}
-	marginEquity := decimal.Zero
-	groups := map[string]*portfolio.MarginSummary{}
-	for _, p := range positions {
-		price := p.EntryPrice
-		if q, ok := quotes[p.InstrumentID]; ok && q.Price.IsPositive() {
-			price = q.Price
-			fallback = fallback || q.Stale
-			if q.MarketTime.After(asOf) {
-				asOf = q.MarketTime
-			}
-		} else {
-			fallback = true
-		}
-		rate := decimal.NewFromInt(1)
-		if p.Currency == money.USD {
-			rate = fx
-			fallback = fallback || ferr != nil
-		}
-		pnlNative := price.Sub(p.EntryPrice).Mul(p.Quantity)
-		if p.Side == "SHORT" {
-			pnlNative = p.EntryPrice.Sub(price).Mul(p.Quantity)
-		}
-		pnlJPY := pnlNative.Mul(rate)
-		equity := p.DepositJPY.Add(pnlJPY).Sub(p.AccruedInterestJPY).Sub(p.AccruedBorrowJPY)
-		marginEquity = marginEquity.Add(equity)
-		g := groups[string(p.Market)]
-		if g == nil {
-			g = &portfolio.MarginSummary{}
-			groups[string(p.Market)] = g
-		}
-		g.DepositJPY = g.DepositJPY.Add(p.DepositJPY)
-		g.AccruedFeesJPY = g.AccruedFeesJPY.Add(p.AccruedInterestJPY).Add(p.AccruedBorrowJPY)
-		g.UnrealizedJPY = g.UnrealizedJPY.Add(pnlJPY)
-		g.GrossExposureJPY = g.GrossExposureJPY.Add(price.Mul(p.Quantity).Mul(rate))
-	}
-	groupViews := []MarginGroupView{}
-	for _, mk := range []string{"JP", "US"} {
-		g := groups[mk]
-		if g == nil {
-			continue
-		}
-		totalEquity := g.DepositJPY.Add(g.UnrealizedJPY).Sub(g.AccruedFeesJPY)
-		var ratio *string
-		if g.GrossExposureJPY.IsPositive() {
-			x := totalEquity.Div(g.GrossExposureJPY).Mul(decimal.NewFromInt(100)).Round(2).StringFixed(2)
-			ratio = &x
-		}
-		terms := s.Rules.ByMarket(rulesMarket(mk)).Margin
-		groupViews = append(groupViews, MarginGroupView{Market: mk, DepositJPY: fmtJPY(g.DepositJPY), UnrealizedJPY: fmtJPY(g.UnrealizedJPY),
-			AccruedFeesJPY: fmtJPY(g.AccruedFeesJPY), GrossExposureJPY: fmtJPY(g.GrossExposureJPY), EquityJPY: fmtJPY(totalEquity),
-			MaintenanceRatio: ratio, InitialRate: terms.InitialRate.Mul(decimal.NewFromInt(100)).StringFixed(2),
-			MaintenanceRate: terms.MaintenanceRate.Mul(decimal.NewFromInt(100)).StringFixed(2)})
-	}
-	total := cashJPY.Add(holdingsJPY).Add(marginEquity).Round(0)
-	funding, err := s.Store.NetFundingJPYTx(ctx, tx, acc.ID, fx)
-	if err != nil {
-		return AccountSummary{}, err
-	}
-	pnl := total.Sub(funding)
-	perf, err := s.Store.PerformanceTx(ctx, tx, acc.ID)
-	if err != nil && !errors.Is(err, storage.ErrNotFound) {
-		return AccountSummary{}, err
-	}
-	perfReturn, perfOK := portfolio.ReturnFactor(perf.CumulativeFactor, perf.BaseEquityJPY, total)
-	if !perf.CumulativeFactor.IsPositive() {
-		perfReturn, perfOK = portfolio.ReturnFactor(decimal.NewFromInt(1), perf.BaseEquityJPY, total)
-	}
-	var ret *string
-	if pct, ok := portfolio.Percent(perfReturn, perfOK); ok {
-		x := pct.StringFixed(2)
-		ret = &x
-	}
-	ms, err := s.Store.MarginStateTx(ctx, tx, acc.ID)
-	if err != nil && !errors.Is(err, storage.ErrNotFound) {
-		return AccountSummary{}, err
-	}
-	fxAsOf := ""
-	if !fxAt.IsZero() {
-		fxAsOf = fxAt.Format(time.RFC3339)
-	}
-	sum := AccountSummary{Account: acc, Cash: cashViews, HoldingsCount: len(holdings), HoldingsValueJPY: fmtJPY(holdingsJPY),
-		HoldingsPNLJPY: fmtJPY(holdingsPNL), MarginEquityJPY: fmtJPY(marginEquity), MarginGroups: groupViews, TotalAssetsJPY: fmtJPY(total),
-		FundingJPY: fmtJPY(funding), InvestmentPNLJPY: fmtJPY(pnl), ReturnPercent: ret, NegativeEquityJPY: ms.NegativeEquityJPYS,
-		MarginCall: ms, Valuation: ValuationInfo{AsOf: asOf, FallbackUsed: fallback, FXRate: fx.StringFixed(4), FXAsOf: fxAsOf, QuoteSource: "provider-cache"}}
-	if fallback {
-		sum.Valuation.FallbackNote = "一部の価格または為替は取得できず、取得原価/最終既知値で評価しています。表示は最新価格ではありません。"
-	}
-	return sum, nil
 }

@@ -7,6 +7,9 @@ import { readView, viewKey, writeView } from './viewStorage'
 
 type AppContextValue = {
   booting: boolean
+  /** Whether the viewer is signed in could not be asked; this is not the same as signed out. */
+  bootError: string | null
+  retryBoot: () => void
   user: User | null
   settings: Settings | null
   accounts: AccountSummary[]
@@ -22,7 +25,8 @@ type AppContextValue = {
   observeInstrument: (instrumentId: string) => () => void
   login: (email: string, password: string) => Promise<void>
   register: (input: { email: string; password: string; mode: 'EASY' | 'FULL'; initialFunds: string; accountName?: string }) => Promise<void>
-  logout: () => Promise<void>
+  /** Resolves to false when the server session could not be ended; the viewer stays signed in. */
+  logout: () => Promise<boolean>
   refreshAccounts: () => Promise<void>
   refreshNotifications: () => Promise<void>
   selectAccount: (id: string) => void
@@ -36,6 +40,8 @@ const AppContext = createContext<AppContextValue | null>(null)
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [booting, setBooting] = useState(true)
+  const [bootError, setBootError] = useState<string | null>(null)
+  const [bootAttempt, setBootAttempt] = useState(0)
   const [user, setUser] = useState<User | null>(null)
   const [settings, setSettings] = useState<Settings | null>(null)
   const [accounts, setAccounts] = useState<AccountSummary[]>([])
@@ -118,14 +124,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const caps = await system.capabilities()
           if (!cancelled && epoch === sessionEpoch.current) setCapabilities(caps)
         } catch { /* optional */ }
-      } catch {
-        // Unauthenticated is a normal boot state.
+      } catch (err) {
+        // Only a 401 says that nobody is signed in. After any other failure the
+        // session may be fine, and a login screen would hide what is wrong.
+        if (cancelled || epoch !== sessionEpoch.current || (err instanceof ApiError && err.status === 401)) return
+        setBootError(err instanceof ApiError ? err.message : 'サーバーに接続できません')
       } finally {
         if (!cancelled && epoch === sessionEpoch.current) setBooting(false)
       }
     })()
     return () => { cancelled = true }
-  }, [refreshAccounts, refreshNotifications])
+  }, [refreshAccounts, refreshNotifications, bootAttempt])
+
+  const retryBoot = useCallback(() => {
+    setBootError(null)
+    setBooting(true)
+    setBootAttempt((n) => n + 1)
+  }, [])
 
   const observeInstrument = useCallback((instrument: string) => {
     const epoch = sessionEpoch.current
@@ -261,13 +276,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const logout = useCallback(async () => {
-    const epoch = ++sessionEpoch.current
+    const epoch = sessionEpoch.current
     loggingOut.current = true
-    try { await auth.logout() } catch { /* session may already be gone */ }
-    finally { loggingOut.current = false }
-    if (epoch !== sessionEpoch.current) return
+    try {
+      await auth.logout()
+    } catch (err) {
+      // 401 means the session is already gone. After any other failure the HttpOnly
+      // cookie still works, so showing the login screen would be a false sign-out.
+      if (!(err instanceof ApiError && err.status === 401)) {
+        showToast('ログアウトできませんでした。もう一度お試しください')
+        return false
+      }
+    } finally { loggingOut.current = false }
+    if (epoch !== sessionEpoch.current) return true
+    ++sessionEpoch.current
     clearSession()
-  }, [clearSession])
+    return true
+  }, [clearSession, showToast])
 
   useEffect(() => {
     // A session revoked elsewhere or expired: drop cached account data and let the
@@ -314,7 +339,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const unread = useMemo(() => notifications.filter((n) => !n.readAt).length, [notifications])
 
   const value: AppContextValue = {
-    booting, user, settings, accounts, accountsStatus, selectedAccountId: selectedAccount?.id ?? null, selectedAccount,
+    booting, bootError, retryBoot, user, settings, accounts, accountsStatus, selectedAccountId: selectedAccount?.id ?? null, selectedAccount,
     notifications, unread, capabilities, sseStatus, ordersRevision, lastQuotes, observeInstrument,
     login, register, logout, refreshAccounts, refreshNotifications, selectAccount,
     updateSettings, setDensity, toast, showToast,

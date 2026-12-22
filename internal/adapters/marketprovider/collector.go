@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/shopspring/decimal"
+	"kabu-sim/internal/domain/money"
 	"kabu-sim/internal/domain/rules"
 )
 
@@ -132,6 +133,7 @@ type EventsResponse struct {
 	Dividends []map[string]any `json:"dividends"`
 	Provider  string           `json:"provider"`
 	FetchedAt string           `json:"fetchedAt"`
+	Errors    []ProviderError  `json:"errors"`
 }
 
 type RankingItem struct {
@@ -158,6 +160,8 @@ type RankingResponse struct {
 	Total     int           `json:"total"`
 	Items     []RankingItem `json:"items"`
 	Note      string        `json:"note"`
+
+	Errors []ProviderError `json:"errors,omitempty"`
 }
 
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body any, out any) error {
@@ -223,8 +227,15 @@ func (c *Client) Search(ctx context.Context, q string, market rules.Market) ([]P
 		Results []ProviderInstrument `json:"results"`
 		Errors  []ProviderError      `json:"errors"`
 	}
-	err := c.do(ctx, http.MethodGet, "/internal/search", v, nil, &out)
-	return out.Results, err
+	if err := c.do(ctx, http.MethodGet, "/internal/search", v, nil, &out); err != nil {
+		return nil, err
+	}
+	if len(out.Errors) > 0 && len(out.Results) == 0 {
+		// The collector reports provider failures in a 200 body; "no matches"
+		// has no errors.
+		return nil, fmt.Errorf("%s: %s", out.Errors[0].Code, out.Errors[0].Message)
+	}
+	return out.Results, nil
 }
 
 func (c *Client) Quotes(ctx context.Context, symbols []string) (QuoteResponse, error) {
@@ -302,23 +313,42 @@ func (c *Client) Rankings(ctx context.Context, rq RankingQuery) (RankingResponse
 	return out, err
 }
 
+// QuoteNumbers are the parsed numbers of a quote that passed ValidateQuote.
+type QuoteNumbers struct {
+	Price, PreviousClose, DayHigh, DayLow, Volume decimal.Decimal
+}
+
 // ValidateQuote rejects malformed provider values before they can become
 // order references. A zero/negative price is never accepted as a live quote.
-func ValidateQuote(q ProviderQuote) error {
-	p, err := decimal.NewFromString(q.Price)
-	if err != nil || !p.IsPositive() {
-		return fmt.Errorf("invalid price")
+// The other numbers may be missing but not unreadable.
+func ValidateQuote(q ProviderQuote) (QuoteNumbers, error) {
+	var out QuoteNumbers
+	for _, f := range []struct {
+		name, text string
+		to         *decimal.Decimal
+	}{
+		{"price", q.Price, &out.Price}, {"previous close", q.PreviousClose, &out.PreviousClose},
+		{"day high", q.DayHigh, &out.DayHigh}, {"day low", q.DayLow, &out.DayLow}, {"volume", q.Volume, &out.Volume},
+	} {
+		d, err := money.ParseNumber(f.text)
+		if err != nil {
+			return QuoteNumbers{}, fmt.Errorf("%s: %w", f.name, err)
+		}
+		*f.to = d
+	}
+	if !out.Price.IsPositive() {
+		return QuoteNumbers{}, fmt.Errorf("invalid price")
 	}
 	if q.Currency != "JPY" && q.Currency != "USD" && q.Symbol != "USDJPY=X" && q.Symbol != "JPY=X" {
-		return fmt.Errorf("invalid currency %q", q.Currency)
+		return QuoteNumbers{}, fmt.Errorf("invalid currency %q", q.Currency)
 	}
 	if _, err := time.Parse(time.RFC3339, q.MarketTime); err != nil {
-		return fmt.Errorf("invalid market time: %w", err)
+		return QuoteNumbers{}, fmt.Errorf("invalid market time: %w", err)
 	}
 	if q.Symbol == "" {
-		return fmt.Errorf("missing symbol")
+		return QuoteNumbers{}, fmt.Errorf("missing symbol")
 	}
-	return nil
+	return out, nil
 }
 
 func ValidateBars(r BarsResponse) (BarsResponse, error) {

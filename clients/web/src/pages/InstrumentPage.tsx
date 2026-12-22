@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { accounts as accountsApi, alerts as alertsApi, journal as journalApi, market as marketApi } from '../api'
+import { accounts as accountsApi, alerts as alertsApi, journal as journalApi, market as marketApi, newIdempotencyKey } from '../api'
 import { changeClass, exchangeLabel, formatMoney, formatNumber, formatPercent, formatPrice, formatQuantity, formatTime, marketStateLabel, mergeStreamQuote, priceBasisLabel } from '../format'
 import { useApp } from '../state'
 import type { Alert, CompanyResult, EventsResult, Instrument, JournalNote, Quote } from '../types'
@@ -124,11 +124,17 @@ function InstrumentDetails({ instrumentId }: { instrumentId: string }) {
     finally { setWatchBusy(false) }
   }
 
+  const alertAttempt = useRef<{ content: string; key: string } | null>(null)
   const createAlert = async () => {
     if (!(Number(alertPrice) > 0) || alertBusy) return
     setAlertBusy(true); setAlertError(null)
+    const body = { instrumentId, condition: alertCondition, price: alertPrice }
+    const content = JSON.stringify(body)
+    // The same input after a lost response is the same request, not a second alert.
+    if (alertAttempt.current?.content !== content) alertAttempt.current = { content, key: newIdempotencyKey() }
     try {
-      const a = await alertsApi.create({ instrumentId, condition: alertCondition, price: alertPrice })
+      const a = await alertsApi.create(body, alertAttempt.current.key)
+      alertAttempt.current = null
       setInstrumentAlerts((prev) => [a, ...prev])
       setAlertOpen(false)
       // The server checks a new alert against the current price at once; pick up a

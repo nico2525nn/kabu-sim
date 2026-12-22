@@ -88,8 +88,8 @@ func portfolioHistoryPoint(sample storage.PortfolioSnapshot) PortfolioHistoryPoi
 		quality = "ESTIMATE"
 	}
 	return PortfolioHistoryPoint{
-		Date: sample.Day, TotalAssetsJPY: sample.TotalAssetsJPY, FundingJPY: sample.FundingJPY,
-		InvestmentPNLJPY: fmtJPY(dec(sample.TotalAssetsJPY).Sub(dec(sample.FundingJPY))), Quality: quality,
+		Date: sample.Day, TotalAssetsJPY: fmtJPY(sample.TotalAssetsJPY), FundingJPY: fmtJPY(sample.FundingJPY),
+		InvestmentPNLJPY: fmtJPY(sample.TotalAssetsJPY.Sub(sample.FundingJPY)), Quality: quality,
 	}
 }
 
@@ -105,20 +105,16 @@ func (s *Service) portfolioValuationTx(ctx context.Context, tx *sql.Tx, userID, 
 	total, funding := decimal.Zero, decimal.Zero
 	cash, spot, margin := decimal.Zero, decimal.Zero, decimal.Zero
 	for _, account := range accounts {
-		value, err := s.buildAccountSummaryTx(ctx, tx, account)
+		value, err := s.valueAccountTx(ctx, tx, account)
 		if err != nil {
 			return storage.PortfolioSnapshot{}, nil, false, err
 		}
-		total = total.Add(dec(value.TotalAssetsJPY))
-		funding = funding.Add(dec(value.FundingJPY))
-		estimated = estimated || value.Valuation.FallbackUsed
-		for _, balance := range value.Cash {
-			cash = cash.Add(dec(balance.ValueJPY))
-		}
-		spot = spot.Add(dec(value.HoldingsValueJPY))
-		margin = margin.Add(dec(value.MarginEquityJPY))
+		total = total.Add(value.total)
+		funding = funding.Add(value.funding)
+		cash, spot, margin = cash.Add(value.cash), spot.Add(value.spot), margin.Add(value.margin)
+		estimated = estimated || value.summary.Valuation.FallbackUsed
 	}
-	sample := storage.PortfolioSnapshot{Day: day, TotalAssetsJPY: fmtJPY(total), FundingJPY: fmtJPY(funding), Estimated: estimated}
+	sample := storage.PortfolioSnapshot{Day: day, TotalAssetsJPY: total, FundingJPY: funding, Estimated: estimated}
 	return sample, []PortfolioAllocation{
 		{ID: "cash", Label: "現金", ValueJPY: fmtJPY(cash)},
 		{ID: "spot", Label: "現物", ValueJPY: fmtJPY(spot)},

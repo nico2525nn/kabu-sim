@@ -1,6 +1,7 @@
 package com.kabusim.app.data
 
 import android.content.Context
+import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import java.util.UUID
@@ -28,6 +29,12 @@ object OperationJournal {
         val reason: String = "",
         val createdAt: Long = 0,
     )
+
+    /** An unreadable record loses its retry key, so it must at least be visible in the log. */
+    private fun decode(raw: String): Record? =
+        runCatching { gson.fromJson(raw, Record::class.java) }
+            .onFailure { Log.e("OperationJournal", "unreadable record", it) }
+            .getOrNull()
 
     private fun storageKey(origin: String, scope: String, owner: String, fingerprint: String): String =
         UUID.nameUUIDFromBytes("$origin|$scope|$owner|$fingerprint".toByteArray()).toString()
@@ -61,7 +68,7 @@ object OperationJournal {
         val name = storageKey(origin, scope, owner, fingerprint)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.getString(name, null)?.let { raw ->
-            runCatching { gson.fromJson(raw, Record::class.java) }.getOrNull()?.let {
+            decode(raw)?.let {
                 if (it.status != "failed") return it
                 prefs.edit().remove(name).apply()
             }
@@ -102,7 +109,7 @@ object OperationJournal {
     fun markUnknown(context: Context, record: Record) {
         val name = storageKey(record.origin, record.scope, record.owner, record.fingerprint)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val current = prefs.getString(name, null)?.let { runCatching { gson.fromJson(it, Record::class.java) }.getOrNull() } ?: return
+        val current = prefs.getString(name, null)?.let(::decode) ?: return
         if (current.id != record.id) return
         prefs.edit().putString(name, gson.toJson(current.copy(status = "unknown"))).apply()
     }
@@ -110,7 +117,7 @@ object OperationJournal {
     fun markFailed(context: Context, record: Record, reason: String) {
         val name = storageKey(record.origin, record.scope, record.owner, record.fingerprint)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val current = prefs.getString(name, null)?.let { runCatching { gson.fromJson(it, Record::class.java) }.getOrNull() } ?: return
+        val current = prefs.getString(name, null)?.let(::decode) ?: return
         if (current.id != record.id) return
         prefs.edit().putString(name, gson.toJson(current.copy(status = "failed", reason = reason))).apply()
     }
@@ -118,7 +125,7 @@ object OperationJournal {
     fun complete(context: Context, record: Record) {
         val name = storageKey(record.origin, record.scope, record.owner, record.fingerprint)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val current = prefs.getString(name, null)?.let { runCatching { gson.fromJson(it, Record::class.java) }.getOrNull() } ?: return
+        val current = prefs.getString(name, null)?.let(::decode) ?: return
         if (current.id == record.id) prefs.edit().remove(name).apply()
     }
 
@@ -128,7 +135,7 @@ object OperationJournal {
         val out = mutableListOf<Record>()
         for (key in prefs.all.keys) {
             val raw = prefs.getString(key, null) ?: continue
-            val record = runCatching { gson.fromJson(raw, Record::class.java) }.getOrNull() ?: continue
+            val record = decode(raw) ?: continue
             if (record.owner == owner && record.origin == origin && record.status != "failed") out += record
         }
         return out

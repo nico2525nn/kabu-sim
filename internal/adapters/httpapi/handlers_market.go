@@ -6,6 +6,7 @@ import (
 
 	"github.com/shopspring/decimal"
 	"kabu-sim/internal/adapters/storage"
+	"kabu-sim/internal/domain/money"
 	"kabu-sim/internal/domain/rules"
 )
 
@@ -26,7 +27,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	for _, in := range results {
 		ids = append(ids, in.ID)
 	}
-	qs, _ := s.store.Quotes(r.Context(), ids)
+	qs, err := s.store.Quotes(r.Context(), ids)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
 	out := []map[string]any{}
 	for _, in := range results {
 		row := map[string]any{"instrument": in}
@@ -54,7 +59,7 @@ func (s *Server) handleInstrument(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.store.Instrument(r.Context(), r.PathValue("id")); err != nil {
-		writeErr(w, r, storage.Err("INSTRUMENT_NOT_FOUND", "銘柄が見つかりません", 404))
+		writeErr(w, r, storage.NotFoundAs(err, storage.Err("INSTRUMENT_NOT_FOUND", "銘柄が見つかりません", 404)))
 		return
 	}
 	q, err := s.store.Quote(r.Context(), r.PathValue("id"))
@@ -108,21 +113,22 @@ func (s *Server) handleRankings(w http.ResponseWriter, r *http.Request) {
 	if market == "" {
 		market = rules.US
 	}
-	out, err := s.svc.Rankings(r.Context(), market, q.Get("preset"), q.Get("sort"), decParam(q.Get("minPrice")), decParam(q.Get("maxPrice")),
-		decParam(q.Get("minChange")), decParam(q.Get("maxChange")), decParam(q.Get("minVolume")), q.Get("sector"), atoiDefault(q.Get("limit"), 50))
+	limits := map[string]decimal.Decimal{}
+	for _, name := range []string{"minPrice", "maxPrice", "minChange", "maxChange", "minVolume"} {
+		d, err := money.ParseNumber(q.Get(name))
+		if err != nil {
+			writeErr(w, r, storage.Err("VALIDATION", "絞り込みの条件は半角数字で入力してください", 400))
+			return
+		}
+		limits[name] = d
+	}
+	out, err := s.svc.Rankings(r.Context(), market, q.Get("preset"), q.Get("sort"), limits["minPrice"], limits["maxPrice"],
+		limits["minChange"], limits["maxChange"], limits["minVolume"], q.Get("sector"), atoiDefault(q.Get("limit"), 50))
 	if err != nil {
 		writeErr(w, r, err)
 		return
 	}
 	writeJSON(w, 200, out)
-}
-
-func decParam(s string) decimal.Decimal {
-	d, err := decimal.NewFromString(strings.TrimSpace(s))
-	if err != nil {
-		return decimal.Zero
-	}
-	return d
 }
 
 func (s *Server) handleLatency(w http.ResponseWriter, r *http.Request) {

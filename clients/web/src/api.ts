@@ -81,6 +81,9 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     headers,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     signal: opts.signal,
+  }).catch((error: unknown) => {
+    // The browser's own text ("Failed to fetch") is English and says nothing useful. The request may still have arrived.
+    throw opts.signal?.aborted ? error : new Error('サーバーと通信できませんでした')
   })
   if (response.status === 204) return undefined as T
   const text = await response.text()
@@ -157,8 +160,9 @@ export const auth = {
 
 export const accounts = {
   list: () => request<AccountsOverview>('/accounts'),
-  create: (body: { name?: string; mode: 'EASY' | 'FULL'; initialFunds?: string; currency?: 'JPY' | 'USD' }) =>
-    request<{ account: Account }>('/accounts', { method: 'POST', body }),
+  create: (body: { name?: string; mode: 'EASY' | 'FULL'; initialFunds?: string; currency?: 'JPY' | 'USD' }, idempotencyKey: string) =>
+    confirmed(request<{ account: Account }>('/accounts', { method: 'POST', body, idempotencyKey }),
+      (receipt) => Boolean(receipt.account?.id)),
   get: (id: string) => request<AccountDetail>(`/accounts/${encodeURIComponent(id)}`),
   patch: (id: string, body: { name?: string; mode?: 'EASY' | 'FULL' }) =>
     request<AccountDetail>(`/accounts/${encodeURIComponent(id)}`, { method: 'PATCH', body }),
@@ -233,8 +237,8 @@ export const conversions = {
 
 export const alerts = {
   list: () => request<{ alerts: Alert[] }>('/alerts'),
-  create: (body: { instrumentId: string; condition: 'ABOVE' | 'BELOW'; price: string }) =>
-    request<Alert>('/alerts', { method: 'POST', body }),
+  create: (body: { instrumentId: string; condition: 'ABOVE' | 'BELOW'; price: string }, idempotencyKey: string) =>
+    confirmed(request<Alert>('/alerts', { method: 'POST', body, idempotencyKey }), (receipt) => Boolean(receipt.id)),
   remove: (id: string) => request<void>(`/alerts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 }
 

@@ -82,7 +82,7 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState, nav: NavController) {
                 sessionList = (s["sessions"] as? List<*>)?.filterIsInstance<Map<String, Any?>>()
                     ?.filter { it["revokedAt"] == null } ?: emptyList()
                 currentSessionId = s["currentSessionId"]?.toString() ?: ""
-            }
+            }.onFailure { message = "ログイン中の端末を取得できません" }
         }
     }
     LaunchedEffect(Unit) { loadSessions() }
@@ -103,7 +103,10 @@ fun SettingsScreen(vm: AppViewModel, state: AppUiState, nav: NavController) {
             val id = s["id"]?.toString() ?: ""
             add(SettingRow("session:$id", deviceLabel(s["userAgent"]?.toString() ?: ""),
                 s["lastSeenAt"]?.toString()?.let { "最終 ${timeLong(it)}" },
-                trailing = { TextButton({ scope.launch { runCatching { AppGraph.api.revokeSession(id) }.onSuccess { loadSessions() } } }) { Text("失効") } }))
+                trailing = { TextButton({ scope.launch {
+                    // The other device stays signed in when this fails.
+                    runCatching { AppGraph.api.revokeSession(id) }.onSuccess { message = null; loadSessions() }.onFailure { message = "端末を失効できませんでした" }
+                } }) { Text("失効") } }))
         }
     }
     val open: @Composable () -> Unit = { Icon(Icons.AutoMirrored.Outlined.ArrowForward, null) }

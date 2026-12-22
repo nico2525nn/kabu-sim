@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 type PortfolioSnapshot struct {
 	Day            string
-	TotalAssetsJPY string
-	FundingJPY     string
+	TotalAssetsJPY decimal.Decimal
+	FundingJPY     decimal.Decimal
 	Estimated      bool
 }
 
@@ -42,7 +44,7 @@ func (s *Store) SavePortfolioSnapshotTx(ctx context.Context, tx *sql.Tx, userID 
 		ON CONFLICT(user_id,day) DO UPDATE SET captured_at_ns=excluded.captured_at_ns,
 			total_assets_jpy=excluded.total_assets_jpy,funding_jpy=excluded.funding_jpy,estimated=excluded.estimated
 		WHERE excluded.captured_at_ns >= portfolio_daily.captured_at_ns`,
-		userID, sample.Day, at.UnixNano(), sample.TotalAssetsJPY, sample.FundingJPY, sample.Estimated)
+		userID, sample.Day, at.UnixNano(), sample.TotalAssetsJPY.StringFixed(0), sample.FundingJPY.StringFixed(0), sample.Estimated)
 	return err
 }
 
@@ -56,9 +58,11 @@ func (s *Store) PortfolioSnapshotsTx(ctx context.Context, tx *sql.Tx, userID, fr
 	samples := make([]PortfolioSnapshot, 0)
 	for rows.Next() {
 		var sample PortfolioSnapshot
-		if err := rows.Scan(&sample.Day, &sample.TotalAssetsJPY, &sample.FundingJPY, &sample.Estimated); err != nil {
+		var total, funding decColumn
+		if err := rows.Scan(&sample.Day, &total, &funding, &sample.Estimated); err != nil {
 			return nil, err
 		}
+		sample.TotalAssetsJPY, sample.FundingJPY = dec(total), dec(funding)
 		samples = append(samples, sample)
 	}
 	return samples, rows.Err()

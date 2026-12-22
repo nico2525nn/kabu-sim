@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -32,30 +34,47 @@ func main() {
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
-	if cmd == "healthcheck" {
-		client := &http.Client{Timeout: 5 * time.Second}
-		res, err := client.Get("http://127.0.0.1:8080/api/v1/health")
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		res.Body.Close()
-		if res.StatusCode != http.StatusOK {
-			fmt.Fprintln(os.Stderr, res.Status)
-			os.Exit(1)
-		}
-		return
-	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	dbPath := fs.String("db", env("KABU_DB", "data/kabu-sim.db"), "SQLite database path")
 	addr := fs.String("addr", env("KABU_ADDR", ":8080"), "listen address")
 	collectorURL := fs.String("collector", env("KABU_COLLECTOR_URL", "http://127.0.0.1:8090"), "internal collector base URL")
-	collectorToken := fs.String("collector-token", env("KABU_COLLECTOR_TOKEN", "dev-internal-token"), "internal collector token")
+	// The default stays empty: flag prints defaults in its usage text, and this one is a secret.
+	tokenFlag := fs.String("collector-token", "", "internal collector token (default $KABU_COLLECTOR_TOKEN)")
 	webDir := fs.String("web", env("KABU_WEB_DIR", "clients/web/dist"), "built web client directory")
 	backupOut := fs.String("out", "", "backup output path (backup command)")
 	_ = fs.Parse(os.Args[2:])
+	if cmd == "healthcheck" {
+		if err := healthcheck(*addr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
+
+	// Configuration is checked before the database is opened, so a bad value changes nothing.
+	token := *tokenFlag
+	if token == "" {
+		token = env("KABU_COLLECTOR_TOKEN", "")
+	}
+	if cmd == "serve" || cmd == "doctor" || cmd == "refresh" {
+		if err := checkCollectorToken(token); err != nil {
+			logger.Error("configuration", "error", err)
+			os.Exit(2)
+		}
+	}
+	var secureCookies bool
+	if cmd == "serve" {
+		var err error
+		if secureCookies, err = cookieSecure(os.Getenv("KABU_COOKIE_SECURE")); err != nil {
+			logger.Error("configuration", "error", err)
+			os.Exit(2)
+		}
+		if !secureCookies {
+			logger.Warn("session cookies are allowed over plain HTTP; use this only for local access")
+		}
+	}
 
 	st, err := storage.Open(*dbPath)
 	if err != nil {
@@ -63,7 +82,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer st.Close()
-	collector := marketprovider.New(*collectorURL, *collectorToken)
+	collector := marketprovider.New(*collectorURL, token)
 	svc := application.New(st, collector)
 	if listingURL := env("KABU_JPX_LISTING_URL", jpx.DefaultURL); listingURL != "off" {
 		svc.JPListings = func(ctx context.Context) ([]storage.JPListing, error) { return jpx.Fetch(ctx, nil, listingURL) }
@@ -130,8 +149,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	secure, _ := strconv.ParseBool(env("KABU_COOKIE_SECURE", "false"))
-	server := httpapi.New(svc, httpapi.Config{WebDir: *webDir, CookieSecure: secure, AllowedOrigin: env("KABU_ALLOWED_ORIGIN", ""),
+	server := httpapi.New(svc, httpapi.Config{WebDir: *webDir, CookieSecure: secureCookies, AllowedOrigin: env("KABU_ALLOWED_ORIGIN", ""),
 		Version: version}, logger)
 	httpSrv := &http.Server{Addr: *addr, Handler: server.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		IdleTimeout: 120 * time.Second}
@@ -160,8 +178,69 @@ func main() {
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = httpSrv.Shutdown(shutdownCtx)
+	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+		logger.Warn("shutdown", "error", err)
+	}
 	logger.Info("stopped")
+}
+
+// cookieSecure reads KABU_COOKIE_SECURE. Unset means secure, and a value that
+// cannot be read is an error: a typo must not turn the protection off.
+func cookieSecure(raw string) (bool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return true, nil
+	}
+	secure, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("KABU_COOKIE_SECURE must be true or false, got %q", raw)
+	}
+	return secure, nil
+}
+
+// checkCollectorToken refuses a missing secret and the ones published in this
+// repository: anyone can read those, so they protect nothing.
+func checkCollectorToken(token string) error {
+	switch token {
+	case "":
+		return errors.New("KABU_COLLECTOR_TOKEN is not set; generate one with: openssl rand -hex 32")
+	case "dev-internal-token", "change-me-internal-token":
+		return errors.New("KABU_COLLECTOR_TOKEN is a published example value; generate one with: openssl rand -hex 32")
+	}
+	return nil
+}
+
+// healthURL is where a server listening on addr answers from the same host.
+func healthURL(addr string) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("listen address %q: %w", addr, err)
+	}
+	n, err := net.LookupPort("tcp", port)
+	if err != nil {
+		return "", fmt.Errorf("listen address %q: %w", addr, err)
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(n)) + "/api/v1/health", nil
+}
+
+func healthcheck(addr string) error {
+	url, err := healthURL(addr)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	res, err := client.Get(url)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: %s", url, res.Status)
+	}
+	return nil
 }
 
 func env(k, def string) string {
@@ -252,9 +331,12 @@ func runScheduler(ctx context.Context, svc *application.Service, logger *slog.Lo
 					jctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 					defer cancel()
 					rep := svc.RunMaintenance(jctx)
-					if len(rep.Errors) > 0 || rep.Forced > 0 || rep.CallsIssued > 0 {
+					if rep.Forced > 0 || rep.CallsIssued > 0 {
 						logger.Info("maintenance", "accounts", rep.AccountsChecked, "calls", rep.CallsIssued, "forced", rep.Forced,
-							"expired", rep.Expired, "errors", len(rep.Errors))
+							"expired", rep.Expired)
+					}
+					if len(rep.Errors) > 0 {
+						logger.Warn("maintenance", "accounts", rep.AccountsChecked, "errors", rep.Errors)
 					}
 				}()
 			}

@@ -75,16 +75,19 @@ func marketID(market rules.Market, symbol string) string {
 	return "US:" + strings.ToUpper(local)
 }
 
+// errUnsupportedListing marks provider rows this app deliberately leaves out.
+var errUnsupportedListing = errors.New("unsupported listing")
+
 func (s *Service) upsertProviderInstrument(ctx context.Context, pi marketprovider.ProviderInstrument) (storage.Instrument, error) {
 	if pi.Symbol == "" {
-		return storage.Instrument{}, errors.New("empty provider symbol")
+		return storage.Instrument{}, fmt.Errorf("%w: empty provider symbol", errUnsupportedListing)
 	}
 	mk := rules.Market(pi.Market)
 	if !mk.Valid() {
-		return storage.Instrument{}, errors.New("unsupported provider market")
+		return storage.Instrument{}, fmt.Errorf("%w: market %s", errUnsupportedListing, pi.Market)
 	}
 	if !supportedListing(mk, pi.Exchange, pi.QuoteType) || !listingCurrency(mk, pi.Currency) {
-		return storage.Instrument{}, errors.New("unsupported listing")
+		return storage.Instrument{}, errUnsupportedListing
 	}
 	local := strings.TrimSuffix(pi.Symbol, ".T")
 	ccy := money.Currency(pi.Currency)
@@ -127,6 +130,9 @@ func (s *Service) Search(ctx context.Context, userID, query string, market rules
 	}
 	for _, pi := range results {
 		in, err := s.upsertProviderInstrument(ctx, pi)
+		if err != nil && !errors.Is(err, errUnsupportedListing) {
+			slog.Warn("store searched instrument", "symbol", pi.Symbol, "error", err)
+		}
 		if err == nil && !seen[in.ID] {
 			local = append(local, in)
 			seen[in.ID] = true
@@ -182,9 +188,14 @@ func (s *Service) InstrumentDetail(ctx context.Context, userID, instrumentID str
 		// price. This is provider-bound, not an artificial delay.
 		resp, cerr := s.Collector.Quotes(ctx, []string{in.ProviderSymbol})
 		if cerr == nil {
-			_ = s.ingestQuoteResponse(ctx, resp, false)
+			if err := s.ingestQuoteResponse(ctx, resp, false); err != nil {
+				return nil, err
+			}
 			q, qerr = s.Store.Quote(ctx, instrumentID)
 		}
+	}
+	if qerr != nil && !errors.Is(qerr, storage.ErrNotFound) {
+		return nil, qerr
 	}
 	out := map[string]any{"instrument": in}
 	if qerr == nil {
@@ -217,7 +228,7 @@ func (s *Service) RefreshQuote(ctx context.Context, instrumentID string) (storag
 			continue
 		}
 		mt, _ := time.Parse(time.RFC3339Nano, pq.MarketTime)
-		if marketprovider.ValidateQuote(pq) != nil || mt.After(s.now().Add(storage.MaxQuoteClockSkew)) {
+		if _, err := marketprovider.ValidateQuote(pq); err != nil || mt.After(s.now().Add(storage.MaxQuoteClockSkew)) {
 			continue
 		}
 		if err := s.ingestQuoteResponse(ctx, resp, true); err != nil {
@@ -232,7 +243,9 @@ func (s *Service) RefreshQuote(ctx context.Context, instrumentID string) (storag
 // order/alert evaluation. Invalid provider data never reaches the ledger.
 func (s *Service) ingestQuoteResponse(ctx context.Context, resp marketprovider.QuoteResponse, evaluate bool) error {
 	for _, pq := range resp.Quotes {
-		if err := marketprovider.ValidateQuote(pq); err != nil {
+		numbers, err := marketprovider.ValidateQuote(pq)
+		if err != nil {
+			slog.Warn("provider quote ignored", "symbol", pq.Symbol, "error", err)
 			continue
 		}
 		var id string
@@ -242,17 +255,14 @@ func (s *Service) ingestQuoteResponse(ctx context.Context, resp marketprovider.Q
 			id = "FX:USDJPY"
 			ccy = money.JPY
 			marketTime, _ = time.Parse(time.RFC3339, pq.MarketTime)
-			rate := dec(pq.Price)
-			if rate.IsPositive() {
-				accepted, ferr := s.Store.SetFXOrdered(ctx, rate, marketTime.Format(time.RFC3339Nano), pq.Source)
-				if ferr != nil {
-					return ferr
-				}
-				if accepted {
-					_ = s.Store.RecordLatency(ctx, id, pq.Source, "poll", marketTime, s.now(), s.now())
-					s.PublishPublic("quote", map[string]any{"instrumentId": id, "price": pq.Price, "currency": "JPY",
-						"marketTime": pq.MarketTime, "source": pq.Source, "priceBasis": "TRADED", "marketState": "OPEN", "stale": storage.FXQuoteStale(s.now(), marketTime)})
-				}
+			accepted, ferr := s.Store.SetFXOrdered(ctx, numbers.Price, marketTime.Format(time.RFC3339Nano), pq.Source)
+			if ferr != nil {
+				return ferr
+			}
+			if accepted {
+				_ = s.Store.RecordLatency(ctx, id, pq.Source, "poll", marketTime, s.now(), s.now())
+				s.PublishPublic("quote", map[string]any{"instrumentId": id, "price": pq.Price, "currency": "JPY",
+					"marketTime": pq.MarketTime, "source": pq.Source, "priceBasis": "TRADED", "marketState": "OPEN", "stale": storage.FXQuoteStale(s.now(), marketTime)})
 			}
 			continue
 		}
@@ -271,8 +281,7 @@ func (s *Service) ingestQuoteResponse(ctx context.Context, resp marketprovider.Q
 		id = in.ID
 		ccy = in.Currency
 		marketTime, _ = time.Parse(time.RFC3339, pq.MarketTime)
-		prev, high, low, vol := dec(pq.PreviousClose), dec(pq.DayHigh), dec(pq.DayLow), dec(pq.Volume)
-		q := storage.Quote{InstrumentID: id, Price: dec(pq.Price), PreviousClose: prev, DayHigh: high, DayLow: low, Volume: vol,
+		q := storage.Quote{InstrumentID: id, Price: numbers.Price, PreviousClose: numbers.PreviousClose, DayHigh: numbers.DayHigh, DayLow: numbers.DayLow, Volume: numbers.Volume,
 			Currency: ccy, MarketTime: marketTime, ProviderTime: marketTime, ReceivedAt: s.now(), Source: pq.Source,
 			PriceBasis: pq.PriceBasis, MarketState: pq.MarketState, Stale: pq.Stale}
 		if q.PriceBasis == "" {
@@ -335,12 +344,30 @@ func (s *Service) RefreshSubscriptions(ctx context.Context) (int, error) {
 		if err != nil {
 			return total, err
 		}
+		if len(resp.Errors) > 0 {
+			slog.Warn("quotes unavailable", "count", len(resp.Errors), "first", resp.Errors[0])
+		}
 		if err := s.ingestQuoteResponse(ctx, resp, true); err != nil {
 			return total, err
 		}
 		total += len(resp.Quotes)
 	}
 	return total, nil
+}
+
+// cached decodes a stored provider response. An unreadable row counts as a miss
+// so that it is refetched instead of being shown as empty data.
+func cached[T any](data []byte, ok bool, what, key string) (T, bool) {
+	var v T
+	if !ok {
+		return v, false
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		slog.Warn("unreadable cache entry", "cache", what, "key", key, "error", err)
+		var zero T
+		return zero, false
+	}
+	return v, true
 }
 
 func mustJSON(v any) string {
@@ -381,17 +408,13 @@ func (s *Service) Bars(ctx context.Context, instrumentID, interval, rng string, 
 	if err != nil {
 		return BarsResult{}, err
 	}
+	resp, ok := cached[marketprovider.BarsResponse](data, ok, "bars", instrumentID)
 	if ok && expires.After(s.now()) {
-		var resp marketprovider.BarsResponse
-		if json.Unmarshal(data, &resp) == nil {
-			return BarsResult{InstrumentID: instrumentID, Interval: interval, Range: rng, Adjusted: adjusted, PriceBasis: basis,
-				Currency: resp.Currency, Provider: resp.Provider, FetchedAt: fetched, Bars: resp.Bars, Quarantined: resp.Quarantined}, nil
-		}
+		return BarsResult{InstrumentID: instrumentID, Interval: interval, Range: rng, Adjusted: adjusted, PriceBasis: basis,
+			Currency: resp.Currency, Provider: resp.Provider, FetchedAt: fetched, Bars: resp.Bars, Quarantined: resp.Quarantined}, nil
 	}
 	if s.Collector == nil || in.ProviderSymbol == "" {
 		if ok {
-			var resp marketprovider.BarsResponse
-			_ = json.Unmarshal(data, &resp)
 			return BarsResult{InstrumentID: instrumentID, Interval: interval, Range: rng, Adjusted: adjusted, PriceBasis: basis,
 				Currency: resp.Currency, Provider: resp.Provider, FetchedAt: fetched, Bars: resp.Bars, Stale: true,
 				Warning: "保存済みのチャートを表示中"}, nil
@@ -401,8 +424,6 @@ func (s *Service) Bars(ctx context.Context, instrumentID, interval, rng string, 
 	raw, err := s.Collector.Bars(ctx, in.ProviderSymbol, interval, rng, adjusted)
 	if err != nil || len(raw.Errors) > 0 {
 		if ok {
-			var resp marketprovider.BarsResponse
-			_ = json.Unmarshal(data, &resp)
 			return BarsResult{InstrumentID: instrumentID, Interval: interval, Range: rng, Adjusted: adjusted, PriceBasis: basis,
 				Currency: resp.Currency, Provider: resp.Provider, FetchedAt: fetched, Bars: resp.Bars, Stale: true,
 				Warning: "保存済みのチャートを表示中"}, nil
@@ -438,17 +459,14 @@ func (s *Service) Company(ctx context.Context, instrumentID string) (map[string]
 	if err != nil {
 		return nil, err
 	}
+	obj, ok := cached[map[string]any](data, ok, "company", instrumentID)
+	ok = ok && obj != nil
 	if ok && expires.After(s.now()) {
-		var obj map[string]any
-		if json.Unmarshal(data, &obj) == nil {
-			obj["cacheFetchedAt"] = fetched
-			return obj, nil
-		}
+		obj["cacheFetchedAt"] = fetched
+		return obj, nil
 	}
 	if s.Collector == nil || in.ProviderSymbol == "" {
 		if ok {
-			var obj map[string]any
-			_ = json.Unmarshal(data, &obj)
 			obj["stale"] = true
 			obj["warning"] = "保存済みの企業情報です。取得元に接続できません。"
 			return obj, nil
@@ -458,8 +476,6 @@ func (s *Service) Company(ctx context.Context, instrumentID string) (map[string]
 	raw, err := s.Collector.Company(ctx, in.ProviderSymbol)
 	if err != nil || len(raw.Errors) > 0 || !raw.Available {
 		if ok {
-			var obj map[string]any
-			_ = json.Unmarshal(data, &obj)
 			obj["stale"] = true
 			obj["warning"] = "保存済みの企業情報です。取得元で更新できませんでした。"
 			return obj, nil
@@ -467,7 +483,9 @@ func (s *Service) Company(ctx context.Context, instrumentID string) (map[string]
 		return map[string]any{"available": false, "warning": "企業情報を取得できません。"}, nil
 	}
 	b, _ := json.Marshal(raw)
-	_ = s.Store.SaveCompany(ctx, instrumentID, b, raw.Provider, s.now().Add(24*time.Hour))
+	if err := s.Store.SaveCompany(ctx, instrumentID, b, raw.Provider, s.now().Add(24*time.Hour)); err != nil {
+		slog.Warn("cache company", "instrument", instrumentID, "error", err)
+	}
 	out := map[string]any{"available": true, "symbol": raw.Symbol, "data": raw.Data, "provider": raw.Provider, "fetchedAt": raw.FetchedAt, "stale": false}
 	return out, nil
 }
@@ -481,7 +499,10 @@ func (s *Service) InstrumentEvents(ctx context.Context, instrumentID string) (ma
 		return map[string]any{"earnings": []any{}, "dividends": []any{}, "warning": "予定データを取得できません。"}, nil
 	}
 	raw, err := s.Collector.Events(ctx, in.ProviderSymbol)
-	if err != nil {
+	if err != nil || len(raw.Errors) > 0 {
+		slog.Warn("instrument events", "instrument", instrumentID, "error", err, "provider", raw.Errors)
+	}
+	if err != nil || (len(raw.Errors) > 0 && len(raw.Earnings) == 0 && len(raw.Dividends) == 0) {
 		return map[string]any{"earnings": []any{}, "dividends": []any{}, "warning": "予定データを取得できません。"}, nil
 	}
 	out := map[string]any{"earnings": raw.Earnings, "dividends": raw.Dividends, "provider": raw.Provider, "fetchedAt": raw.FetchedAt,
@@ -523,31 +544,26 @@ func (s *Service) Rankings(ctx context.Context, market rules.Market, preset, sor
 	if err != nil {
 		return RankingResult{}, err
 	}
+	stored, ok := cached[marketprovider.RankingResponse](data, ok, "ranking", key)
 	if ok && expires.After(s.now()) {
-		var raw marketprovider.RankingResponse
-		if json.Unmarshal(data, &raw) == nil {
-			return s.rankingResult(ctx, raw, fetched, false, ""), nil
-		}
+		return s.rankingResult(ctx, stored, fetched, false, ""), nil
 	}
 	if s.Collector == nil {
 		if ok {
-			var raw marketprovider.RankingResponse
-			_ = json.Unmarshal(data, &raw)
-			return s.rankingResult(ctx, raw, fetched, true, "保存済みランキングです。取得元に接続できません。"), nil
+			return s.rankingResult(ctx, stored, fetched, true, "保存済みランキングです。取得元に接続できません。"), nil
 		}
 		return RankingResult{}, storage.Err("PROVIDER_UNAVAILABLE", "ランキングを取得できませんでした", 503)
 	}
 	raw, rerr := s.Collector.Rankings(ctx, marketprovider.RankingQuery{Market: market, Preset: preset, MinPrice: minPrice, MaxPrice: maxPrice,
 		MinChange: minChange, MaxChange: maxChange, MinVolume: minVolume, Sector: sector, Sort: sort, Limit: limit})
 	if rerr != nil || len(raw.Items) == 0 {
+		slog.Warn("rankings unavailable", "market", market, "error", rerr, "provider", raw.Errors)
 		if ok {
-			var cached marketprovider.RankingResponse
-			_ = json.Unmarshal(data, &cached)
 			warn := "保存済みランキングです。"
 			if rerr != nil {
 				warn += " " + rerr.Error()
 			}
-			return s.rankingResult(ctx, cached, fetched, true, warn), nil
+			return s.rankingResult(ctx, stored, fetched, true, warn), nil
 		}
 		return RankingResult{}, storage.Err("PROVIDER_UNAVAILABLE", "ランキングを取得できませんでした", 503)
 	}
@@ -558,10 +574,14 @@ func (s *Service) Rankings(ctx context.Context, market rules.Market, preset, sor
 		}
 		pi := marketprovider.ProviderInstrument{Symbol: it.Symbol, Market: string(market), Exchange: it.Exchange, Name: it.Name,
 			Currency: it.Currency, QuoteType: it.QuoteType, Provider: raw.Provider}
-		_, _ = s.upsertProviderInstrument(ctx, pi)
+		if _, err := s.upsertProviderInstrument(ctx, pi); err != nil && !errors.Is(err, errUnsupportedListing) {
+			slog.Warn("store ranked instrument", "symbol", it.Symbol, "error", err)
+		}
 	}
 	b, _ := json.Marshal(raw)
-	_ = s.Store.SaveRanking(ctx, key, b, raw.Provider, s.now().Add(time.Minute))
+	if err := s.Store.SaveRanking(ctx, key, b, raw.Provider, s.now().Add(time.Minute)); err != nil {
+		slog.Warn("cache ranking", "key", key, "error", err)
+	}
 	return s.rankingResult(ctx, raw, s.now(), false, ""), nil
 }
 
@@ -574,7 +594,10 @@ func (s *Service) rankingResult(ctx context.Context, raw marketprovider.RankingR
 	}
 	// Show the stored (Japanese, for JP listings) name instead of the
 	// provider's English one.
-	known, _ := s.Store.InstrumentsByIDs(ctx, ids)
+	known, err := s.Store.InstrumentsByIDs(ctx, ids)
+	if err != nil {
+		slog.Warn("ranking names", "error", err)
+	}
 	for _, it := range raw.Items {
 		mk := rules.Market(it.Market)
 		if it.Market != raw.Market || !supportedListing(mk, it.Exchange, it.QuoteType) || !listingCurrency(mk, it.Currency) {
@@ -604,7 +627,10 @@ func (s *Service) Watchlist(ctx context.Context, userID string) ([]map[string]an
 	for _, i := range items {
 		ids = append(ids, i.ID)
 	}
-	qs, _ := s.Store.Quotes(ctx, ids)
+	qs, err := s.Store.Quotes(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	out := []map[string]any{}
 	for _, in := range items {
 		row := map[string]any{"instrument": in}

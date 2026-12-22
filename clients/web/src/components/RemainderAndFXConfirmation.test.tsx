@@ -23,6 +23,7 @@ const estimate: OrderEstimate = {
 
 import { afterEach } from 'vitest'
 import { cleanup, within } from '@testing-library/react'
+import { Menu, MenuTrigger } from '@fluentui/react-components'
 import { MemoryRouter, Routes, Route, useNavigate } from 'react-router-dom'
 import { AccountPage } from '../pages/AccountPage'
 import { TransferPage } from '../pages/TransferPage'
@@ -31,7 +32,9 @@ afterEach(()=>{cleanup();vi.restoreAllMocks()})
 beforeEach(()=>{ localStorage.clear(); vi.spyOn(api.accounts,'get').mockImplementation(async(id)=>({...detail,id,name:id==='acc1'?'Main':'Other'})) })
 
 
-function SwitchAccount(){ const navigate=useNavigate(); return <button onClick={()=>navigate('/accounts/acc2')}>Switch B</button> }
+// The app's header menu outlives the page. Without any lasting Fluent control, focus
+// management is torn down with the dialog and leaves the page hidden.
+function SwitchAccount(){ const navigate=useNavigate(); return <><Menu><MenuTrigger><button>menu</button></MenuTrigger></Menu><button onClick={()=>navigate('/accounts/acc2')}>Switch B</button></> }
 it('remainder confirmation must not retarget to a different account',async()=>{
  vi.mocked(api.accounts.get).mockImplementation(async(id)=>({...detail,id,name:id==='acc1'?'Main':'Other',holdings:[{id:'h1',instrumentId:'JP:7203',symbol:'7203',name:'Toyota',quantity:'1.2',avgCost:'100',price:'100',marketValueJpy:'120',unrealizedJpy:'0',fractionalRemainder:'0.2'} as never]}))
  vi.spyOn(api.accounts,'remainderEstimate').mockResolvedValue({accountId:'acc1',instrumentId:'JP:7203',quantity:'0.2',price:'100',amountJpy:'20',feesNative:'0',currency:'JPY',proceedsJpy:'20',canSubmit:true,reasons:[],expectedVersion:1} as never)
@@ -39,9 +42,10 @@ it('remainder confirmation must not retarget to a different account',async()=>{
  render(<MemoryRouter initialEntries={['/accounts/acc1']}><SwitchAccount/><Routes><Route path="/accounts/:accountId" element={<AccountPage/>}/></Routes></MemoryRouter>)
  fireEvent.click(await within(await screen.findByRole('table')).findByRole('button',{name:'端株を売却'}))
  await screen.findByRole('dialog',{name:'端株を売却'})
- fireEvent.click(screen.getByRole('button',{name:'Switch B'}))
+ // The route changes behind the open dialog, as the browser's back button does.
+ fireEvent.click(screen.getByRole('button',{name:'Switch B',hidden:true}))
  await screen.findByRole('heading',{name:'Other'})
- const confirm=screen.queryByRole('button',{name:'売却'})
+ const confirm=screen.queryByRole('button',{name:'売却',hidden:true})
  if(confirm) fireEvent.click(confirm)
  await new Promise(r=>setTimeout(r,10))
  expect(send).not.toHaveBeenCalled()

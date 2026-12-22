@@ -47,7 +47,7 @@ it('GTD deadline changes invalidate old estimate, and retry sends exact frozen c
  await waitFor(()=>expect(screen.getByRole('button',{name:'確認へ'})).toBeEnabled())
  fireEvent.click(screen.getByRole('button',{name:'確認へ'}))
  fireEvent.click(screen.getByRole('button',{name:/注文を確定$/}))
- await screen.findByText('offline')
+ await screen.findByText('サーバーと通信できませんでした')
  expect(listUnresolved('acc1')).toHaveLength(1)
  const stored=listUnresolved('acc1')[0]
  expect((stored.payload as any).validUntil).toBe(new Date('2099-12-31T13:30').toISOString())

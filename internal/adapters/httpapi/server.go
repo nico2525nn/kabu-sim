@@ -68,7 +68,8 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/v1/accounts", s.authed(s.handleAccounts))
 	s.mux.HandleFunc("GET /api/v1/portfolio/analytics", s.authed(s.handlePortfolioAnalytics))
-	s.mux.HandleFunc("POST /api/v1/accounts", s.authed(s.handleCreateAccount))
+	// The key is optional here: apps up to 0.2.6 do not send one.
+	s.mux.HandleFunc("POST /api/v1/accounts", s.authed(s.idempotent(false, s.handleCreateAccount)))
 	s.mux.HandleFunc("GET /api/v1/accounts/{id}", s.authed(s.handleAccount))
 	s.mux.HandleFunc("PATCH /api/v1/accounts/{id}", s.authed(s.handlePatchAccount))
 	s.mux.HandleFunc("POST /api/v1/accounts/{id}/deposits", s.authed(s.idempotent(true, s.handleDeposit)))
@@ -401,7 +402,13 @@ func (s *Server) idempotent(required bool, next http.HandlerFunc) http.HandlerFu
 		lock := s.idem.get(info.User.ID + "|" + key)
 		lock.Lock()
 		defer lock.Unlock()
-		if rec, ok, err := s.store.Idempotency(r.Context(), info.User.ID, key); err == nil && ok {
+		rec, ok, err := s.store.Idempotency(r.Context(), info.User.ID, key)
+		if err != nil {
+			// Unknown is not "new": running the command could repeat it.
+			writeErr(w, r, err)
+			return
+		}
+		if ok {
 			if rec.RequestHash != hash {
 				writeErr(w, r, storage.Err("IDEMPOTENCY_CONFLICT", "同じ操作キーで別の内容が送信されました。画面を更新してからやり直してください", 409))
 				return
@@ -433,8 +440,9 @@ func (s *Server) idempotent(required bool, next http.HandlerFunc) http.HandlerFu
 		// the command's own DB transaction. This fallback is only for optional
 		// endpoints that do not implement a durable command record.
 		if buf.status >= 200 && buf.status < 300 {
-			if _, exists, _ := s.store.Idempotency(context.WithoutCancel(r.Context()), info.User.ID, key); !exists {
-				_ = s.store.SaveIdempotency(context.WithoutCancel(r.Context()), info.User.ID, key, r.Method, r.URL.RequestURI(), hash, buf.status, buf.body.String())
+			// Saving keeps an existing row, so a durable record is never replaced.
+			if err := s.store.SaveIdempotency(context.WithoutCancel(r.Context()), info.User.ID, key, r.Method, r.URL.RequestURI(), hash, buf.status, buf.body.String()); err != nil {
+				log.Printf("request %s: save idempotency record: %v", r.Context().Value(ctxReqID), err)
 			}
 		}
 	}

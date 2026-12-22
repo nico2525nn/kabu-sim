@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -13,6 +14,27 @@ import (
 
 func (s *Service) Alerts(ctx context.Context, userID string) ([]storage.Alert, error) {
 	return s.Store.Alerts(ctx, userID)
+}
+
+// notify and notifyOnce record a notice for something that already happened, so
+// a failure cannot undo the event; it is logged instead of disappearing.
+func (s *Service) notify(ctx context.Context, userID, kind, title, body string, data map[string]any) {
+	s.notifyOnce(ctx, userID, kind, title, body, data, "")
+}
+
+func (s *Service) notifyOnce(ctx context.Context, userID, kind, title, body string, data map[string]any, dedupeKey string) {
+	if _, err := s.Store.CreateNotificationDedup(ctx, userID, kind, title, body, data, dedupeKey); err != nil {
+		slog.Error("create notification", "kind", kind, "user", userID, "error", err)
+	}
+}
+
+// fireAlert notifies before disarming the alert. The notice is deduplicated per
+// alert, so a failure on either step is retried by the next matching quote.
+func (s *Service) fireAlert(ctx context.Context, a storage.Alert, price, body string, data map[string]any) error {
+	if _, err := s.Store.CreateNotificationDedup(ctx, a.UserID, "PRICE_ALERT", "価格アラート", body, data, "alert:"+a.ID); err != nil {
+		return err
+	}
+	return s.Store.TriggerAlert(ctx, a.ID, price)
 }
 
 func (s *Service) CreateAlert(ctx context.Context, userID, instrumentID, condition, price string) (storage.Alert, error) {
@@ -29,9 +51,11 @@ func (s *Service) CreateAlert(ctx context.Context, userID, instrumentID, conditi
 	if q, qerr := s.Store.Quote(ctx, instrumentID); qerr == nil {
 		hit := (condition == "ABOVE" && q.Price.GreaterThanOrEqual(a.Price)) || (condition == "BELOW" && q.Price.LessThanOrEqual(a.Price))
 		if hit {
-			_ = s.Store.TriggerAlert(ctx, a.ID, q.Price.String())
-			s.Store.CreateNotificationDedup(ctx, userID, "PRICE_ALERT", "価格アラート",
-				s.instrumentLabel(ctx, instrumentID, a.Symbol)+"（"+a.Symbol+"）が "+displayPrice(q.Price, q.Currency)+" に到達しました", map[string]any{"instrumentId": instrumentID, "alertId": a.ID}, "alert:"+a.ID)
+			// The alert exists either way; a failure leaves it armed for the next quote.
+			if err := s.fireAlert(ctx, a, q.Price.String(),
+				s.instrumentLabel(ctx, instrumentID, a.Symbol)+"（"+a.Symbol+"）が "+displayPrice(q.Price, q.Currency)+" に到達しました", map[string]any{"instrumentId": instrumentID, "alertId": a.ID}); err != nil {
+				slog.Error("fire price alert", "alert", a.ID, "error", err)
+			}
 		}
 	}
 	return a, nil
@@ -67,14 +91,14 @@ func (s *Service) MarkNotificationsRead(ctx context.Context, userID string, ids 
 
 func (s *Service) ChartPrefs(ctx context.Context, userID, accountID, instrumentID string) (map[string]any, error) {
 	if _, err := s.Store.AccountOwned(ctx, userID, accountID); err != nil {
-		return nil, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)
+		return nil, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
 	}
 	return s.Store.ChartPrefs(ctx, accountID, instrumentID)
 }
 
 func (s *Service) SaveChartPrefs(ctx context.Context, userID, accountID, instrumentID string, prefs map[string]any) (map[string]any, error) {
 	if _, err := s.Store.AccountOwned(ctx, userID, accountID); err != nil {
-		return nil, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)
+		return nil, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
 	}
 	if _, err := s.instrument(ctx, instrumentID); err != nil {
 		return nil, err
@@ -91,12 +115,16 @@ func (s *Service) Journal(ctx context.Context, userID, accountID, orderID, instr
 
 func (s *Service) AddJournal(ctx context.Context, userID, accountID, instrumentID, orderID, body string) (map[string]any, error) {
 	if _, err := s.Store.AccountOwned(ctx, userID, accountID); err != nil {
-		return nil, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)
+		return nil, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
 	}
 	if orderID != "" {
 		order, err := s.Store.OrderOwned(ctx, userID, orderID)
-		if err != nil || order.AccountID != accountID {
-			return nil, storage.Err("ORDER_NOT_FOUND", "口座の注文が見つかりません", 404)
+		missing := storage.Err("ORDER_NOT_FOUND", "口座の注文が見つかりません", 404)
+		if err != nil {
+			return nil, storage.NotFoundAs(err, missing)
+		}
+		if order.AccountID != accountID {
+			return nil, missing
 		}
 		if instrumentID != "" && order.InstrumentID != instrumentID {
 			return nil, storage.Err("VALIDATION", "注文の銘柄が一致しません", 400)
@@ -115,6 +143,8 @@ type ConversionQuote struct {
 	FXMid        string `json:"fxMid"`
 	SpreadJPY    string `json:"spreadJpy"`
 	AsOf         string `json:"asOf"`
+
+	toAmount decimal.Decimal
 }
 
 func (s *Service) ConvertQuote(ctx context.Context, from, to money.Currency, amount decimal.Decimal) (ConversionQuote, error) {
@@ -145,7 +175,7 @@ func (s *Service) ConvertQuote(ctx context.Context, from, to money.Currency, amo
 	}
 	return ConversionQuote{FromCurrency: string(from), ToCurrency: string(to), FromAmount: amount.StringFixed(from.Scale()),
 		ToAmount: converted.StringFixed(to.Scale()), Rate: rate.StringFixed(8), FXMid: fx.StringFixed(4), SpreadJPY: spread.StringFixed(0),
-		AsOf: fxTime.Format(time.RFC3339)}, nil
+		AsOf: fxTime.Format(time.RFC3339), toAmount: converted.Round(to.Scale())}, nil
 }
 
 // Convert executes a manual FX conversion. It is an internal balance change,
@@ -160,7 +190,7 @@ func (s *Service) ConvertWithKey(ctx context.Context, userID, accountID string, 
 
 func (s *Service) convert(ctx context.Context, userID, accountID string, from, to money.Currency, amount decimal.Decimal, meta *IdemMeta) (ConversionQuote, error) {
 	if _, err := s.Store.AccountOwned(ctx, userID, accountID); err != nil {
-		return ConversionQuote{}, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404)
+		return ConversionQuote{}, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "口座が見つかりません", 404))
 	}
 	q, err := s.ConvertQuote(ctx, from, to, amount)
 	if err != nil {
@@ -187,7 +217,7 @@ func (s *Service) convert(ctx context.Context, userID, accountID string, from, t
 		if err := s.Store.AddCashTx(ctx, tx, accountID, from, amount.Neg(), "CONVERSION_OUT", ""); err != nil {
 			return err
 		}
-		if err := s.Store.AddCashTx(ctx, tx, accountID, to, dec(q.ToAmount), "CONVERSION_IN", ""); err != nil {
+		if err := s.Store.AddCashTx(ctx, tx, accountID, to, q.toAmount, "CONVERSION_IN", ""); err != nil {
 			return err
 		}
 		if err := s.Store.BumpAccountVersion(ctx, tx, accountID); err != nil {

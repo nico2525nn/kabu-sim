@@ -29,10 +29,10 @@ func TestSmallDepositNeverRemovesOtherLotCollateral(t *testing.T) {
 		if err := rows.Scan(&amount); err != nil {
 			t.Fatal(err)
 		}
-		if !dec(amount).IsPositive() {
+		if !decimal.RequireFromString(amount).IsPositive() {
 			t.Errorf("deposit must only add collateral to every lot, got allocation %s", amount)
 		}
-		total = total.Add(dec(amount))
+		total = total.Add(decimal.RequireFromString(amount))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)

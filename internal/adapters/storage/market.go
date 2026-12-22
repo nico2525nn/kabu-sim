@@ -37,13 +37,14 @@ const instrumentCols = `id,market,exchange,local_symbol,provider_symbol,name,cur
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanInstrument(row rowScanner, in *Instrument) error {
-	var lot, updated string
+	var lot decColumn
+	var updated timeColumn
 	var active int
 	if err := row.Scan(&in.ID, &in.Market, &in.Exchange, &in.LocalSymbol, &in.ProviderSymbol, &in.Name, &in.Currency, &in.QuoteType, &lot, &active, &updated,
 		&in.NameEN, &in.Segment, &in.Sector); err != nil {
 		return err
 	}
-	in.LotSize, in.LotSizeS, in.Active, in.UpdatedAt = dec(lot), lot, active == 1, parseTime(updated)
+	in.LotSize, in.LotSizeS, in.Active, in.UpdatedAt = dec(lot), lot.text, active == 1, parseTime(updated)
 	return nil
 }
 
@@ -120,15 +121,6 @@ func marketIDPrefix(m rules.Market) string {
 		return "JP:"
 	}
 	return "US:"
-}
-
-func (s *Store) Instrument(ctx context.Context, id string) (Instrument, error) {
-	var in Instrument
-	err := scanInstrument(s.DB.QueryRowContext(ctx, `SELECT `+instrumentCols+` FROM instruments WHERE id=?`, id), &in)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Instrument{}, ErrNotFound
-	}
-	return in, err
 }
 
 func (s *Store) InstrumentByProvider(ctx context.Context, provider string) (Instrument, error) {
@@ -235,14 +227,16 @@ func (s *Store) UpsertQuoteOrdered(ctx context.Context, q Quote, rawJSON string)
 
 func scanQuote(row interface{ Scan(...any) error }) (Quote, error) {
 	var q Quote
-	var price, prev, high, low, vol, mt, pt, rt, source, basis, state string
+	var source, basis, state string
+	var price, prev, high, low, vol decColumn
+	var mt, pt, rt timeColumn
 	var stale int
 	err := row.Scan(&q.InstrumentID, &price, &prev, &high, &low, &vol, &q.Currency, &mt, &pt, &rt, &source, &basis, &state, &stale)
 	if err != nil {
 		return Quote{}, err
 	}
 	q.Price, q.PreviousClose, q.DayHigh, q.DayLow, q.Volume = dec(price), dec(prev), dec(high), dec(low), dec(vol)
-	q.PriceS, q.PreviousCloseS, q.DayHighS, q.DayLowS, q.VolumeS = price, prev, high, low, vol
+	q.PriceS, q.PreviousCloseS, q.DayHighS, q.DayLowS, q.VolumeS = price.text, prev.text, high.text, low.text, vol.text
 	q.MarketTime, q.ProviderTime, q.ReceivedAt = parseTime(mt), parseTime(pt), parseTime(rt)
 	q.Source, q.PriceBasis, q.MarketState, q.Stale = source, basis, state, stale == 1
 	return q, nil
@@ -251,39 +245,30 @@ func scanQuote(row interface{ Scan(...any) error }) (Quote, error) {
 var quoteCols = `instrument_id,price,previous_close,day_high,day_low,volume,currency,market_time,provider_time,received_at,source,price_basis,market_state,stale`
 
 func (s *Store) Quote(ctx context.Context, instrumentID string) (Quote, error) {
-	q, err := scanQuote(s.DB.QueryRowContext(ctx, `SELECT `+quoteCols+` FROM quotes WHERE instrument_id=?`, instrumentID))
+	return s.quote(ctx, s.DB, instrumentID)
+}
+
+func (s *Store) QuoteTx(ctx context.Context, tx *sql.Tx, instrumentID string) (Quote, error) {
+	return s.quote(ctx, tx, instrumentID)
+}
+
+func (s *Store) quote(ctx context.Context, q querier, instrumentID string) (Quote, error) {
+	out, err := scanQuote(q.QueryRowContext(ctx, `SELECT `+quoteCols+` FROM quotes WHERE instrument_id=?`, instrumentID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Quote{}, ErrNotFound
 	}
-	return q, err
-}
-
-func (s *Store) QuotesTx(ctx context.Context, tx *sql.Tx, ids []string) (map[string]Quote, error) {
-	out := map[string]Quote{}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+quoteCols+` FROM quotes WHERE instrument_id IN (`+ph+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		q, err := scanQuote(rows)
-		if err != nil {
-			return nil, err
-		}
-		out[q.InstrumentID] = q
-	}
-	return out, rows.Err()
+	return out, err
 }
 
 func (s *Store) Quotes(ctx context.Context, ids []string) (map[string]Quote, error) {
+	return s.quotes(ctx, s.DB, ids)
+}
+
+func (s *Store) QuotesTx(ctx context.Context, tx *sql.Tx, ids []string) (map[string]Quote, error) {
+	return s.quotes(ctx, tx, ids)
+}
+
+func (s *Store) quotes(ctx context.Context, q querier, ids []string) (map[string]Quote, error) {
 	out := map[string]Quote{}
 	if len(ids) == 0 {
 		return out, nil
@@ -293,17 +278,17 @@ func (s *Store) Quotes(ctx context.Context, ids []string) (map[string]Quote, err
 	for i, id := range ids {
 		args[i] = id
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+quoteCols+` FROM quotes WHERE instrument_id IN (`+ph+`)`, args...)
+	rows, err := q.QueryContext(ctx, `SELECT `+quoteCols+` FROM quotes WHERE instrument_id IN (`+ph+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		q, err := scanQuote(rows)
+		quote, err := scanQuote(rows)
 		if err != nil {
 			return nil, err
 		}
-		out[q.InstrumentID] = q
+		out[quote.InstrumentID] = quote
 	}
 	return out, rows.Err()
 }
@@ -342,7 +327,8 @@ func (s *Store) SaveBars(ctx context.Context, instrumentID, interval, rng string
 }
 
 func (s *Store) GetBars(ctx context.Context, instrumentID, interval, rng string, adjusted bool) ([]byte, string, time.Time, time.Time, bool, error) {
-	var data, basis, fetched, expires string
+	var data, basis string
+	var fetched, expires timeColumn
 	err := s.DB.QueryRowContext(ctx, `SELECT data_json,price_basis,fetched_at,expires_at FROM bars_cache WHERE instrument_id=? AND interval=? AND range=? AND adjusted=?`,
 		instrumentID, interval, rng, boolInt(adjusted)).Scan(&data, &basis, &fetched, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -363,7 +349,8 @@ func (s *Store) SaveCompany(ctx context.Context, instrumentID string, data []byt
 }
 
 func (s *Store) GetCompany(ctx context.Context, instrumentID string) ([]byte, time.Time, time.Time, bool, error) {
-	var data, fetched, expires string
+	var data string
+	var fetched, expires timeColumn
 	err := s.DB.QueryRowContext(ctx, `SELECT data_json,fetched_at,expires_at FROM company_cache WHERE instrument_id=?`, instrumentID).Scan(&data, &fetched, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, time.Time{}, time.Time{}, false, nil
@@ -383,7 +370,8 @@ func (s *Store) SaveRanking(ctx context.Context, key string, data []byte, provid
 }
 
 func (s *Store) GetRanking(ctx context.Context, key string) ([]byte, time.Time, time.Time, bool, error) {
-	var data, fetched, expires string
+	var data string
+	var fetched, expires timeColumn
 	err := s.DB.QueryRowContext(ctx, `SELECT data_json,fetched_at,expires_at FROM ranking_cache WHERE cache_key=?`, key).Scan(&data, &fetched, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, time.Time{}, time.Time{}, false, nil

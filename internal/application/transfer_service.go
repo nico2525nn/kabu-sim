@@ -24,10 +24,10 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 		return TransferPreview{}, storage.Err("VALIDATION", "移行元と移行先が同じです", 400)
 	}
 	if _, err := s.Store.AccountOwned(ctx, userID, in.FromAccountID); err != nil {
-		return TransferPreview{}, storage.Err("ACCOUNT_NOT_FOUND", "移行元口座が見つかりません", 404)
+		return TransferPreview{}, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "移行元口座が見つかりません", 404))
 	}
 	if _, err := s.Store.AccountOwned(ctx, userID, in.ToAccountID); err != nil {
-		return TransferPreview{}, storage.Err("ACCOUNT_NOT_FOUND", "移行先口座が見つかりません", 404)
+		return TransferPreview{}, storage.NotFoundAs(err, storage.Err("ACCOUNT_NOT_FOUND", "移行先口座が見つかりません", 404))
 	}
 	fx, ferr := s.fxRate(ctx)
 	total := decimal.Zero
@@ -35,12 +35,19 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 	warnings := []string{}
 	requested := map[money.Currency]decimal.Decimal{}
 	for _, c := range in.Cash {
-		amt := dec(c.Amount)
+		amt, err := money.ParseNumber(c.Amount)
+		if err != nil {
+			return TransferPreview{}, storage.Err("VALIDATION", "現金移行の金額が不正です", 400)
+		}
 		if amt.IsPositive() && c.Currency.Valid() {
 			// Same limit the commit enforces, so confirmation never promises a transfer that will be refused.
 			// Rows in the same currency draw on one balance, so compare their running total.
 			requested[c.Currency] = requested[c.Currency].Add(amt)
-			if avail, err := s.Store.AvailableCash(ctx, in.FromAccountID, c.Currency); err == nil && requested[c.Currency].GreaterThan(avail) {
+			avail, err := s.Store.AvailableCash(ctx, in.FromAccountID, c.Currency)
+			if err != nil {
+				return TransferPreview{}, err
+			}
+			if requested[c.Currency].GreaterThan(avail) {
 				return TransferPreview{CanSubmit: false, Warnings: []string{"移行可能な現金が不足しています"}}, nil
 			}
 			v := amt
@@ -54,7 +61,10 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 			items = append(items, map[string]any{"kind": "CASH", "currency": c.Currency, "amount": amt.String(), "valueJpy": v.Round(0).StringFixed(0)})
 		}
 	}
-	holdings, _ := s.Store.Holdings(ctx, in.FromAccountID)
+	holdings, err := s.Store.Holdings(ctx, in.FromAccountID)
+	if err != nil {
+		return TransferPreview{}, err
+	}
 	hmap := map[string]storage.Holding{}
 	for _, h := range holdings {
 		hmap[h.InstrumentID] = h
@@ -65,12 +75,18 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 		if !ok {
 			return TransferPreview{CanSubmit: false, Warnings: []string{"保有がありません"}}, nil
 		}
-		qty := dec(sp.Quantity)
+		qty, err := money.ParseNumber(sp.Quantity)
+		if err != nil {
+			return TransferPreview{}, storage.Err("VALIDATION", "株数が不正です", 400)
+		}
 		spotRequested[sp.InstrumentID] = spotRequested[sp.InstrumentID].Add(qty)
 		if spotRequested[sp.InstrumentID].GreaterThan(h.Quantity) {
 			return TransferPreview{CanSubmit: false, Warnings: []string{"株数が保有を超えています"}}, nil
 		}
 		q, err := s.Store.Quote(ctx, sp.InstrumentID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return TransferPreview{}, err
+		}
 		if err != nil {
 			warnings = append(warnings, "株価がないため評価できません。移行は実行できません。")
 			continue
@@ -87,7 +103,10 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 		items = append(items, map[string]any{"kind": "SPOT", "instrumentId": sp.InstrumentID, "symbol": h.Symbol, "quantity": qty.String(),
 			"price": q.Price.String(), "priceTime": q.MarketTime.Format(time.RFC3339), "valueJpy": v.StringFixed(0)})
 	}
-	positions, _ := s.Store.MarginPositions(ctx, in.FromAccountID, false)
+	positions, err := s.Store.MarginPositions(ctx, in.FromAccountID, false)
+	if err != nil {
+		return TransferPreview{}, err
+	}
 	pmap := map[string]storage.MarginPosition{}
 	for _, p := range positions {
 		pmap[p.ID] = p
@@ -98,12 +117,18 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 		if !ok {
 			return TransferPreview{CanSubmit: false, Warnings: []string{"信用建玉が見つかりません"}}, nil
 		}
-		qty := dec(mp.Quantity)
+		qty, err := money.ParseNumber(mp.Quantity)
+		if err != nil {
+			return TransferPreview{}, storage.Err("VALIDATION", "建玉数量が不正です", 400)
+		}
 		marginRequested[mp.PositionID] = marginRequested[mp.PositionID].Add(qty)
 		if marginRequested[mp.PositionID].GreaterThan(p.Quantity) {
 			return TransferPreview{CanSubmit: false, Warnings: []string{"建玉数量を超えています"}}, nil
 		}
 		q, err := s.Store.Quote(ctx, p.InstrumentID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return TransferPreview{}, err
+		}
 		if err != nil {
 			warnings = append(warnings, "株価がないため信用建玉を評価できません。")
 			continue
@@ -115,21 +140,18 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in storage
 		if p.Currency == money.JPY {
 			rate = decimal.NewFromInt(1)
 		}
-		pnl := q.Price.Sub(p.EntryPrice).Mul(qty)
-		if p.Side == "SHORT" {
-			pnl = p.EntryPrice.Sub(q.Price).Mul(qty)
+		extraI, extraB, err := s.Store.ProjectMarginAccrual(ctx, p.ID, s.now())
+		if err != nil {
+			return TransferPreview{}, err
 		}
-		if extraI, extraB, perr := s.Store.ProjectMarginAccrual(ctx, p.ID, s.now()); perr == nil {
-			p.AccruedInterestJPY = p.AccruedInterestJPY.Add(extraI)
-			p.AccruedBorrowJPY = p.AccruedBorrowJPY.Add(extraB)
-		}
-		dep := p.DepositJPY.Mul(qty).Div(p.Quantity)
-		acc := p.AccruedInterestJPY.Add(p.AccruedBorrowJPY).Mul(qty).Div(p.Quantity)
-		eq := dep.Add(pnl.Mul(rate)).Sub(acc).Round(0)
+		p.AccruedInterestJPY = p.AccruedInterestJPY.Add(extraI)
+		p.AccruedBorrowJPY = p.AccruedBorrowJPY.Add(extraB)
+		share := p.Share(qty)
+		eq := share.EquityJPY(p.PNL(q.Price, qty).Mul(rate))
 		total = total.Add(eq)
 		items = append(items, map[string]any{"kind": "MARGIN", "positionId": p.ID, "instrumentId": p.InstrumentID, "symbol": p.Symbol, "currency": p.Currency,
 			"side": p.Side, "quantity": qty.String(), "entryPrice": p.EntryPrice.String(), "valueJpy": eq.StringFixed(0),
-			"accruedFeesJpy": acc.StringFixed(0), "openedAt": p.OriginalOpenedAt.Format(time.RFC3339)})
+			"accruedFeesJpy": share.AccruedJPY().StringFixed(0), "openedAt": p.OriginalOpenedAt.Format(time.RFC3339)})
 	}
 	preview := TransferPreview{FromAccountID: in.FromAccountID, ToAccountID: in.ToAccountID, ValueJPY: total.Round(0).StringFixed(0),
 		Items: items, Warnings: warnings, CanSubmit: len(items) > 0 && len(warnings) == 0}
@@ -143,7 +165,7 @@ func (s *Service) TransferWithKey(ctx context.Context, userID string, in storage
 		return storage.TransferResult{}, err
 	}
 	s.PublishUser(userID, "transfer", map[string]any{"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "transferId": res.ID})
-	s.Store.CreateNotification(ctx, userID, "TRANSFER", "口座間移行", "資産を移行しました", map[string]any{"transferId": res.ID,
+	s.notify(ctx, userID, "TRANSFER", "口座間移行", "資産を移行しました", map[string]any{"transferId": res.ID,
 		"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "valueJpy": res.ValueJPY})
 	return res, nil
 }
@@ -161,7 +183,7 @@ func (s *Service) Transfer(ctx context.Context, userID string, in storage.Transf
 		return storage.TransferResult{}, err
 	}
 	s.PublishUser(userID, "transfer", map[string]any{"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "transferId": res.ID})
-	s.Store.CreateNotification(ctx, userID, "TRANSFER", "口座間移行", "資産を移行しました", map[string]any{"transferId": res.ID,
+	s.notify(ctx, userID, "TRANSFER", "口座間移行", "資産を移行しました", map[string]any{"transferId": res.ID,
 		"fromAccountId": in.FromAccountID, "toAccountId": in.ToAccountID, "valueJpy": res.ValueJPY})
 	return res, nil
 }

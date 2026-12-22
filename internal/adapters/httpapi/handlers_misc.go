@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shopspring/decimal"
 	"kabu-sim/internal/adapters/storage"
 	"kabu-sim/internal/application"
 	"kabu-sim/internal/domain/money"
@@ -67,7 +66,7 @@ func (s *Server) handleConversionQuote(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	amt, err := decimal.NewFromString(req.Amount)
+	amt, err := money.ParseNumber(req.Amount)
 	if err != nil {
 		writeErr(w, r, storage.Err("VALIDATION", "金額は半角数字で入力してください", 400))
 		return
@@ -91,7 +90,7 @@ func (s *Server) handleConvert(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	amt, err := decimal.NewFromString(req.Amount)
+	amt, err := money.ParseNumber(req.Amount)
 	if err != nil {
 		writeErr(w, r, storage.Err("VALIDATION", "金額は半角数字で入力してください", 400))
 		return
@@ -140,7 +139,7 @@ func (s *Server) handleCreateAlert(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
 	info := authFrom(r)
 	if err := s.svc.DeleteAlert(r.Context(), info.User.ID, r.PathValue("id")); err != nil {
-		writeErr(w, r, storage.Err("ALERT_NOT_FOUND", "アラートが見つかりません", 404))
+		writeErr(w, r, storage.NotFoundAs(err, storage.Err("ALERT_NOT_FOUND", "アラートが見つかりません", 404)))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

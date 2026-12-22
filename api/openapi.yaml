@@ -94,6 +94,8 @@ paths:
       responses: {"200": {description: total assets, funding-excluded P&L, accounts}}
     post:
       summary: Create another account with arbitrary initial funds
+      description: Send an Idempotency-Key. A repeated request with the same key and body returns the first account instead of opening another one.
+      parameters: [{$ref: "#/components/parameters/OptionalIdempotencyKey"}]
       requestBody:
         required: true
         content:
@@ -401,6 +403,7 @@ paths:
       responses: {"200": {description: alerts}}
     post:
       summary: Create a price alert
+      parameters: [{$ref: '#/components/parameters/OptionalIdempotencyKey'}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [instrumentId, condition, price], properties: {instrumentId: {type: string}, condition: {type: string, enum: [ABOVE, BELOW]}, price: {type: string}}}}}}
       responses: {"201": {description: alert}}
   /alerts/{id}:
@@ -462,6 +465,7 @@ components:
     PathID: {name: id, in: path, required: true, schema: {type: string}}
     InstrumentID: {name: iid, in: path, required: true, schema: {type: string}}
     IdempotencyKey: {name: Idempotency-Key, in: header, required: true, schema: {type: string, maxLength: 200}}
+    OptionalIdempotencyKey: {name: Idempotency-Key, in: header, required: false, schema: {type: string, maxLength: 200}}
   schemas:
     OrderInput:
       type: object

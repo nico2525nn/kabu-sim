@@ -1,16 +1,32 @@
 # Run with: pip install -r requirements-dev.txt && pytest test_collector.py
 import math
+import os
+import subprocess
+import sys
+import time
 from datetime import datetime, timezone
 
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-import app as collector
+os.environ["COLLECTOR_TOKEN"] = "test-only-token"
+import app as collector  # noqa: E402
 
 
 client = TestClient(collector.app)
 H = {"X-Internal-Token": collector.TOKEN}
+
+
+@pytest.mark.parametrize("token", [None, "", "dev-internal-token", "change-me-internal-token"])
+def test_collector_does_not_start_without_its_own_secret(token):
+    env = {k: v for k, v in os.environ.items() if k != "COLLECTOR_TOKEN"}
+    if token is not None:
+        env["COLLECTOR_TOKEN"] = token
+    done = subprocess.run([sys.executable, "-c", "import app"], env=env, capture_output=True, text=True,
+                          cwd=os.path.dirname(os.path.abspath(__file__)))
+    assert done.returncode != 0
+    assert "COLLECTOR_TOKEN must be set" in done.stderr
 
 
 def test_health_and_auth():
@@ -265,3 +281,20 @@ def test_stream_reconnects_after_listen_failure(monkeypatch):
         assert len(_StreamSocket.instances) >= 2
         await gen.aclose()
     _run(go())
+
+
+def test_partial_events_are_reported_and_not_cached_for_hours(monkeypatch):
+    class Ticker:
+        @property
+        def calendar(self):
+            raise RuntimeError("calendar down")
+
+        dividends = pd.Series([1.5], index=[pd.Timestamp("2026-09-29", tz="Asia/Tokyo")])
+
+    monkeypatch.setattr(collector.yf, "Ticker", lambda symbol: Ticker())
+    collector.cache._data.clear()
+    body = client.get("/internal/events?symbol=7203.T", headers=H).json()
+    assert body["errors"][0]["code"] == "CALENDAR_FAILED"
+    assert len(body["dividends"]) == 1
+    expires, _ = collector.cache._data["events:7203.T"]
+    assert expires - time.monotonic() <= collector.PARTIAL_TTL
